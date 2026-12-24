@@ -42,28 +42,33 @@ class KotlinCompatibilityTest {
             left join supplier on supplier.id = purchase_order.supplier_id
             order by purchase_order.id
         """.trimIndent()
-        val rowSet = jdbc.queryForRowSet(sql)
-        var seenRows = 0
-        while (rowSet.next()) {
-            val entity = mapper.mapRow(rowSet, rowSet.row)!!
-            assertNotNull(entity)
-            assertEquals(rowSet.getString("requester"), entity.requester)
-            assertEquals(rowSet.getLong("po_number_id"), entity.poNumberId)
-            assertEquals(rowSet.getLong("primitive_id"), entity.primitiveExampleId)
-            assertEquals(rowSet.getLong("long_id"), entity.longId)
-            assertEquals("id", entity.refs.primaryKey().key)
-            assertEquals(rowSet.getLong("id"), entity.refs.primaryKey().value)
-            val note = entity.note!!
-            assertNotNull(note)
-            assertEquals("n_key", note.refs.primaryKey().key)
-            assertEquals(rowSet.getLong("n_key"), note.refs.primaryKey().value)
-            val supplierRef = entity.supplierRef
-            assertNotNull(supplierRef)
-            assertEquals(rowSet.getString("sup_name"), supplierRef!!.value)
-            assertEquals(rowSet.getLong("supplier_id"), supplierRef.ref.value)
-            seenRows++
-        }
-        assertTrue(seenRows > 0)
+        val entities = jdbc.query(sql, mapper)
+        assertTrue(entities.isNotEmpty())
+        val first = entities.first()
+        val expected = jdbc.queryForMap(
+            """
+            select po.id as po_id, po.requester, po.po_number_id, po.primitive_id, po.long_id,
+                   po.n_key, po.supplier_id, s.sup_name
+            from purchase_order po
+            left join supplier s on s.id = po.supplier_id
+            where po.id = ?
+            """.trimIndent(),
+            first.refs.primaryKey().value
+        )
+        assertEquals(expected["requester"], first.requester)
+        assertEquals((expected["po_number_id"] as Number).toLong(), first.poNumberId)
+        assertEquals((expected["primitive_id"] as Number).toLong(), first.primitiveExampleId)
+        assertEquals((expected["long_id"] as Number).toLong(), first.longId)
+        assertEquals("id", first.refs.primaryKey().key)
+        assertEquals((expected["po_id"] as Number).toLong(), first.refs.primaryKey().value)
+        val note = first.note!!
+        assertNotNull(note)
+        assertEquals("n_key", note.refs.primaryKey().key)
+        assertEquals((expected["n_key"] as Number).toLong(), note.refs.primaryKey().value)
+        val supplierRef = first.supplierRef
+        assertNotNull(supplierRef)
+        assertEquals(expected["sup_name"], supplierRef!!.value)
+        assertEquals((expected["supplier_id"] as Number).toLong(), supplierRef.ref.value)
     }
 
     @Test

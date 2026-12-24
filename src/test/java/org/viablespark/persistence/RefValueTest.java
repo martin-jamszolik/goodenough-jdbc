@@ -15,6 +15,7 @@ package org.viablespark.persistence;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
 class RefValueTest {
@@ -105,5 +106,36 @@ class RefValueTest {
     var value1 = new RefValue("SetTest", Pair.of("t_key", 1L));
     var value3 = new RefValue("SetTestValue3", Pair.of("t_key", 3L));
     assertNotEquals(value1.hashCode(), value3.hashCode());
+  }
+
+  @Test
+  void ofIdAndTypedAccessorsWorkWithoutRepeatingColumnName() {
+    var numeric = RefValue.ofId(42, "OSHA 10");
+    assertEquals(42L, numeric.asLong());
+    assertEquals("OSHA 10", numeric.getValue());
+    assertEquals("RefValue{id=42, label=OSHA 10}", numeric.toString());
+    assertThrows(IllegalArgumentException.class, numeric::asUuid);
+
+    UUID uuid = UUID.randomUUID();
+    var uuidRef = RefValue.ofId(uuid);
+    assertEquals(uuid, uuidRef.asUuid());
+    assertNull(uuidRef.getValue());
+    assertThrows(IllegalStateException.class, uuidRef::asLong);
+
+    var stringRef = RefValue.ofId("code-1");
+    assertEquals("code-1", stringRef.asString());
+
+    var empty = RefValue.ofId(null);
+    assertNull(empty.asLong());
+    assertNull(empty.asUuid());
+    assertNull(empty.asString());
+  }
+
+  @Test
+  void pairHashCodeIncludesValue() {
+    var first = Pair.of("k", 1L);
+    var second = Pair.of("k", 2L);
+    assertNotEquals(first, second);
+    assertNotEquals(first.hashCode(), second.hashCode());
   }
 }

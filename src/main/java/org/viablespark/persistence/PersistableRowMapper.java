@@ -13,41 +13,31 @@
 
 package org.viablespark.persistence;
 
-import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
-import java.time.LocalDate;
-import java.util.Arrays;
-import java.util.Collections;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.Optional;
-import java.util.WeakHashMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
-import org.springframework.jdbc.support.rowset.SqlRowSet;
-import org.springframework.jdbc.support.rowset.SqlRowSetMetaData;
+import org.springframework.jdbc.core.RowMapper;
 import org.viablespark.persistence.dsl.Named;
-import org.viablespark.persistence.dsl.PrimaryKey;
 import org.viablespark.persistence.dsl.Ref;
 import org.viablespark.persistence.dsl.WithSql;
 
-public class PersistableRowMapper<E extends Persistable> implements PersistableMapper<E> {
+public class PersistableRowMapper<E extends Persistable> implements RowMapper<E> {
   private final BeanPropertyRowMapper<E> propertyMapper;
   private final Class<E> mappedType;
+  private final List<Method> namedMethods;
+  private final List<Method> referenceMethods;
   private static final Logger log = LoggerFactory.getLogger(PersistableRowMapper.class);
-  private static final Map<SqlRowSet, ResultSet> proxyCache =
-      Collections.synchronizedMap(new WeakHashMap<>());
   private static final Map<
           Class<? extends Persistable>, PersistableRowMapper<? extends Persistable>>
       cachedMappers = new ConcurrentHashMap<>(100, 0.75f, 16);
@@ -59,6 +49,22 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
   private PersistableRowMapper(Class<E> cls) {
     this.mappedType = cls;
     this.propertyMapper = new BeanPropertyRowMapper<>(cls);
+    this.namedMethods =
+        WithSql.persistentGetters(cls).stream()
+            .filter(method -> WithSql.getAnnotation(method, cls, Named.class).isPresent())
+            .filter(method -> WithSql.getAnnotation(method, cls, Ref.class).isEmpty())
+            .filter(method -> !WithSql.isCollectionLike(method.getReturnType()))
+            .filter(method -> !method.getReturnType().equals(RefValue.class))
+            .collect(Collectors.toUnmodifiableList());
+    this.referenceMethods =
+        WithSql.persistentGetters(cls).stream()
+            .filter(method -> WithSql.getAnnotation(method, cls, Ref.class).isPresent())
+            .filter(method -> !WithSql.isCollectionLike(method.getReturnType()))
+            .filter(
+                method ->
+                    WithSql.getPrimaryKeys(method.getReturnType()).size() == 1
+                        || method.getReturnType().equals(RefValue.class))
+            .collect(Collectors.toUnmodifiableList());
   }
 
   @SuppressWarnings("unchecked")
@@ -70,6 +76,7 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
 
   @Override
   public E mapRow(ResultSet rs, int rowNum) throws SQLException {
+    Objects.requireNonNull(rs, "ResultSet must not be null");
     try {
       var bean = propertyMapper.mapRow(rs, rowNum);
       assignPrimaryKey(Objects.requireNonNull(bean), rs);
@@ -86,49 +93,40 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
     }
   }
 
-  @Override
-  @SuppressWarnings("exports")
-  public E mapRow(SqlRowSet rs, int rowNum) {
+  /**
+   * Maps the current row without throwing a checked {@link SQLException}, suitable for nested Java
+   * lambdas such as {@link java.util.Map#computeIfAbsent}. Any {@link SQLException} is translated
+   * to Spring's {@link UncategorizedSQLException}.
+   */
+  public E mapRowUnchecked(ResultSet rs, int rowNum) {
     try {
-      return mapRow(proxy(rs), rowNum);
+      return mapRow(rs, rowNum);
     } catch (SQLException ex) {
-      String message =
-          String.format(
-              "Failed to map row %d for %s: %s", rowNum, mappedType.getName(), ex.getMessage());
-      log.error(message, ex);
-      throw new RuntimeException(message, ex);
+      throw new UncategorizedSQLException(
+          "Map row " + rowNum + " to " + mappedType.getName(), null, ex);
     }
   }
 
   private void assignPrimaryKey(Persistable e, ResultSet rs) throws Exception {
-    Optional<String> found =
-        Stream.of(e.getClass(), e.getClass().getSuperclass())
-            .filter(tp -> tp.isAnnotationPresent(PrimaryKey.class))
-            .map(tp -> tp.getAnnotation(PrimaryKey.class).value())
-            .findFirst();
-
-    if (found.isPresent()) {
-      var columnName = found.get();
-      int columnIdx =
-          requireColumnIndex(
-              rs, columnName, String.format("Primary key mapping for %s", mappedType.getName()));
-      long pkValue = rs.getLong(columnIdx);
-      e.setRefs(Key.of(columnName, pkValue));
+    List<String> primaryKeys = WithSql.getPrimaryKeys(e.getClass());
+    if (!primaryKeys.isEmpty()) {
+      Key key = new Key();
+      for (String columnName : primaryKeys) {
+        int columnIdx =
+            requireColumnIndex(
+                rs, columnName, String.format("Primary key mapping for %s", mappedType.getName()));
+        Object pkValue = rs.getObject(columnIdx);
+        if (pkValue == null) {
+          throw new SQLException(String.format("Primary key column '%s' was null", columnName));
+        }
+        key.add(columnName, pkValue);
+      }
+      e.setRefs(key);
     }
   }
 
   private void assignNamedFields(Persistable entity, ResultSet rs) throws Exception {
-    List<Method> methods =
-        Arrays.stream(entity.getClass().getDeclaredMethods())
-            .filter(
-                m ->
-                    m.getName().startsWith("get")
-                        && WithSql.getAnnotation(m, entity.getClass(), Named.class).isPresent()
-                        && WithSql.getAnnotation(m, entity.getClass(), Ref.class).isEmpty()
-                        && !m.getReturnType().equals(RefValue.class))
-            .collect(Collectors.toList());
-
-    for (Method m : methods) {
+    for (Method m : namedMethods) {
       var optionMethod = WithSql.getAnnotation(m, entity.getClass(), Named.class);
 
       var customField = optionMethod.orElseThrow().value();
@@ -164,13 +162,38 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
     return parameterType == int.class || parameterType == Integer.class;
   }
 
+  protected static boolean isBooleanType(Class<?> parameterType) {
+    return parameterType == boolean.class || parameterType == Boolean.class;
+  }
+
+  protected static boolean isLongType(Class<?> parameterType) {
+    return parameterType == long.class || parameterType == Long.class;
+  }
+
   private static Object interpolateValue(Object value, Class<?> asType) {
     if (value == null) {
       return null;
     }
 
-    if (value instanceof Long && isIntegerType(asType)) {
-      return Math.toIntExact((Long) value);
+    if (value instanceof Number && isIntegerType(asType)) {
+      return Math.toIntExact(((Number) value).longValue());
+    }
+
+    if (value instanceof Number && isLongType(asType)) {
+      return ((Number) value).longValue();
+    }
+
+    if (isBooleanType(asType)) {
+      if (value instanceof Number) {
+        return ((Number) value).longValue() != 0L;
+      }
+      if (value instanceof String) {
+        String stringValue = (String) value;
+        return Boolean.parseBoolean(stringValue)
+            || "1".equals(stringValue)
+            || "Y".equalsIgnoreCase(stringValue)
+            || "YES".equalsIgnoreCase(stringValue);
+      }
     }
 
     if (asType == java.time.LocalDate.class) {
@@ -189,37 +212,16 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
   }
 
   private void assignForeignRefs(Persistable entity, ResultSet rs) throws Exception {
-    List<Method> methods =
-        Arrays.stream(entity.getClass().getDeclaredMethods())
-            .filter(m -> m.getName().startsWith("get"))
-            .filter(m -> WithSql.getAnnotation(m, entity.getClass(), Ref.class).isPresent())
-            .filter(
-                m ->
-                    m.getReturnType().isAnnotationPresent(PrimaryKey.class)
-                        || m.getReturnType().equals(RefValue.class))
-            .collect(Collectors.toList());
-
-    // Cache reflection results
-    Map<Method, Class<?>> foreignTypes = new HashMap<>();
-    Map<Method, Optional<Named>> namedOptions = new HashMap<>();
-    Map<Method, Ref> refs = new HashMap<>();
-
-    for (Method m : methods) {
-      foreignTypes.put(m, m.getReturnType());
-      namedOptions.put(m, WithSql.getAnnotation(m, entity.getClass(), Named.class));
-      refs.put(m, WithSql.getAnnotation(m, entity.getClass(), Ref.class).orElseThrow());
-    }
-
-    for (Method m : methods) {
-      Class<?> foreignType = foreignTypes.get(m);
-      var namedOption = namedOptions.get(m);
-      var ref = refs.get(m);
+    for (Method m : referenceMethods) {
+      Class<?> foreignType = m.getReturnType();
+      var namedOption = WithSql.getAnnotation(m, entity.getClass(), Named.class);
+      var ref = WithSql.getAnnotation(m, entity.getClass(), Ref.class).orElseThrow();
 
       if (foreignType.equals(RefValue.class)) {
-        if (ref.value().isBlank() || ref.label().isBlank()) {
+        if (ref.value().isBlank()) {
           throw new IllegalArgumentException(
               String.format(
-                  "@Ref on %s.%s requires both value and label when used with RefValue",
+                  "@Ref on %s.%s requires a nonblank value attribute when used with RefValue",
                   entity.getClass().getSimpleName(), m.getName()));
         }
 
@@ -229,22 +231,24 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
                 ref.value(),
                 String.format(
                     "@Ref mapping for %s.%s", entity.getClass().getSimpleName(), m.getName()));
-        int labelIdx =
-            requireColumnIndex(
-                rs,
-                ref.label(),
-                String.format(
-                    "@Ref label mapping for %s.%s",
-                    entity.getClass().getSimpleName(), m.getName()));
-        String labelValue = rs.getString(labelIdx);
-        var fkValue = new RefValue(labelValue, Pair.of(ref.value(), rs.getLong(valueIdx)));
+        Object value = rs.getObject(valueIdx);
+        if (value == null) {
+          invokeSetter(entity, m, null);
+          continue;
+        }
+        String labelValue = null;
+        if (!ref.label().isBlank()) {
+          int labelIdx = columnIndex(rs, ref.label());
+          labelValue = labelIdx > 0 ? rs.getString(labelIdx) : null;
+        }
+        var fkValue = new RefValue(labelValue, Pair.of(ref.value(), value));
         invokeSetter(entity, m, fkValue);
 
         // In case of RefValue, continue over to the next method.
         continue;
       }
 
-      var pkName = foreignType.getAnnotation(PrimaryKey.class).value();
+      var pkName = WithSql.getPrimaryKey(foreignType).orElseThrow();
       String columnName = pkName;
       if (namedOption.isPresent()) {
         columnName = namedOption.get().value();
@@ -255,7 +259,11 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
               columnName,
               String.format(
                   "@Ref mapping for %s.%s", entity.getClass().getSimpleName(), m.getName()));
-      var pkValue = rs.getLong(columnIdx);
+      var pkValue = rs.getObject(columnIdx);
+      if (pkValue == null) {
+        invokeSetter(entity, m, null);
+        continue;
+      }
       var fkInstance = foreignType.getDeclaredConstructor().newInstance();
       ((Persistable) fkInstance).setRefs(Key.of(pkName, pkValue));
       invokeSetter(entity, m, fkInstance);
@@ -273,9 +281,9 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
   }
 
   private void invokeSetter(Persistable entity, Method accessor, Object value) throws SQLException {
-    String setterName = accessor.getName().replace("get", "set");
+    String setterName = WithSql.setterName(accessor);
     try {
-      Method setter = entity.getClass().getDeclaredMethod(setterName, accessor.getReturnType());
+      Method setter = WithSql.findSetter(entity.getClass(), accessor);
       setter.invoke(entity, value);
     } catch (NoSuchMethodException ex) {
       throw new SQLException(
@@ -289,72 +297,6 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
               "Failed to invoke setter '%s' for %s.%s: %s",
               setterName, entity.getClass().getSimpleName(), accessor.getName(), ex.getMessage()),
           ex);
-    }
-  }
-
-  private static ResultSet proxy(SqlRowSet on) {
-    return proxyCache.computeIfAbsent(
-        on,
-        key ->
-            (ResultSet)
-                Proxy.newProxyInstance(
-                    key.getClass().getClassLoader(),
-                    new Class[] {ResultSet.class},
-                    new SqlRowSetWrapper(key)));
-  }
-
-  private static class SqlRowSetWrapper implements InvocationHandler {
-    private final SqlRowSet rows;
-
-    private SqlRowSetWrapper(SqlRowSet rows) {
-      this.rows = rows;
-    }
-
-    @Override
-    @SuppressWarnings("UseSpecificCatch")
-    public Object invoke(Object target, Method method, Object[] args) throws Throwable {
-      if (method.getName().equals("getMetaData")) {
-        return proxyMetaData(rows.getMetaData());
-      }
-
-      if ("getObject".equals(method.getName())
-          && args.length == 2
-          && isIntegerType(method.getParameterTypes()[0])
-          && args[1].equals(LocalDate.class)) {
-        return rows.getDate((Integer) args[0]);
-      }
-      var targetMethod = rows.getClass().getMethod(method.getName(), method.getParameterTypes());
-      try {
-        return targetMethod.invoke(rows, args);
-      } catch (Exception ex) {
-        throw new SQLException(ex.getMessage(), ex);
-      }
-    }
-
-    static ResultSetMetaData proxyMetaData(SqlRowSetMetaData meta) {
-      return (ResultSetMetaData)
-          Proxy.newProxyInstance(
-              meta.getClass().getClassLoader(),
-              new Class[] {ResultSetMetaData.class},
-              new SqlRowSetMetaDataWrapper(meta));
-    }
-  }
-
-  static class SqlRowSetMetaDataWrapper implements InvocationHandler {
-    private final SqlRowSetMetaData meta;
-
-    public SqlRowSetMetaDataWrapper(SqlRowSetMetaData meta) {
-      this.meta = meta;
-    }
-
-    @Override
-    public Object invoke(Object o, Method method, Object[] args) throws Throwable {
-      if (method.getName().equals("getColumnLabel")) {
-        return meta.getColumnLabel((int) args[0]);
-      }
-      return meta.getClass()
-          .getMethod(method.getName(), method.getParameterTypes())
-          .invoke(meta, args);
     }
   }
 }

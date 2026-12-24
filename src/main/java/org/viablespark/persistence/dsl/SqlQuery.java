@@ -15,6 +15,7 @@ package org.viablespark.persistence.dsl;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -30,6 +31,7 @@ public class SqlQuery {
   private final Mode mode;
   private final String rawSql;
   private final Object[] rawValues;
+  private Kind kind;
 
   private String selectClause;
   private final List<SqlClause> bodyClauses;
@@ -43,22 +45,32 @@ public class SqlQuery {
     this.mode = Mode.COMPOSED;
     this.rawSql = null;
     this.rawValues = new Object[0];
+    this.kind = Kind.FRAGMENT;
     this.bodyClauses = new ArrayList<>();
     this.whereClauses = new ArrayList<>();
     this.orderClauses = new ArrayList<>();
   }
 
-  private SqlQuery(String sql, Object[] values) {
+  private SqlQuery(String sql, Object[] values, Kind kind) {
     this.mode = Mode.RAW;
     this.rawSql = Objects.requireNonNull(sql, "SQL must not be null");
     this.rawValues = values != null ? values.clone() : new Object[0];
+    this.kind = Objects.requireNonNull(kind, "Query kind must not be null");
     this.bodyClauses = new ArrayList<>();
     this.whereClauses = new ArrayList<>();
     this.orderClauses = new ArrayList<>();
   }
 
+  public static SqlQuery fragment(String sql, Object... values) {
+    return new SqlQuery(sql, values, Kind.FRAGMENT);
+  }
+
+  public static SqlQuery statement(String sql, Object... values) {
+    return new SqlQuery(sql, values, Kind.STATEMENT);
+  }
+
   public static SqlQuery raw(String sql, Object... values) {
-    return new SqlQuery(sql, values);
+    return new SqlQuery(sql, values, Kind.RAW);
   }
 
   public SqlQuery clause(String clause, Object... values) {
@@ -70,39 +82,27 @@ public class SqlQuery {
   public SqlQuery select(String select) {
     ensureComposable();
     this.selectClause = normalize(select);
+    this.kind = Kind.STATEMENT;
     return this;
   }
 
   public SqlQuery selectColumns(String... columns) {
     ensureComposable();
-    if (columns == null || columns.length == 0) {
-      throw new IllegalArgumentException("At least one column must be specified");
-    }
-    String joined =
-        Arrays.stream(columns)
-            .map(String::trim)
-            .filter(s -> !s.isEmpty())
-            .collect(Collectors.joining(", "));
-    this.selectClause = "SELECT " + joined;
+    this.selectClause = "SELECT " + joinColumns(columns);
+    this.kind = Kind.STATEMENT;
     return this;
   }
 
   public SqlQuery selectDistinct(String... columns) {
     ensureComposable();
-    if (columns == null || columns.length == 0) {
-      throw new IllegalArgumentException("At least one column must be specified");
-    }
-    String joined =
-        Arrays.stream(columns)
-            .map(String::trim)
-            .filter(s -> !s.isEmpty())
-            .collect(Collectors.joining(", "));
-    this.selectClause = "SELECT DISTINCT " + joined;
+    this.selectClause = "SELECT DISTINCT " + joinColumns(columns);
+    this.kind = Kind.STATEMENT;
     return this;
   }
 
   public SqlQuery from(String tableExpression) {
-    return clause("FROM " + tableExpression);
+    clause("FROM " + tableExpression);
+    return this;
   }
 
   public SqlQuery join(String joinExpression) {
@@ -133,9 +133,50 @@ public class SqlQuery {
     return this;
   }
 
+  /**
+   * Adds a {@code WHERE column IN (?, ...)} predicate. An empty collection produces {@code 1 = 0}
+   * so dynamic filters remain valid SQL without returning rows.
+   */
+  public SqlQuery whereIn(String column, Collection<?> values) {
+    ensureComposable();
+    SqlClause clause = buildInClause(column, values);
+    whereClauses.add(WhereClause.initial(clause.clause(), clause.values()));
+    return this;
+  }
+
+  /**
+   * Appends an {@code AND column IN (?, ...)} predicate. Requires a preceding {@code where} clause.
+   */
+  public SqlQuery andWhereIn(String column, Collection<?> values) {
+    ensureComposable();
+    if (whereClauses.isEmpty()) {
+      throw new IllegalStateException("andWhereIn requires at least one preceding where condition");
+    }
+    SqlClause clause = buildInClause(column, values);
+    whereClauses.add(WhereClause.and(clause.clause(), clause.values()));
+    return this;
+  }
+
+  /**
+   * Appends an {@code OR column IN (?, ...)} predicate. Requires a preceding {@code where} clause.
+   */
+  public SqlQuery orWhereIn(String column, Collection<?> values) {
+    ensureComposable();
+    if (whereClauses.isEmpty()) {
+      throw new IllegalStateException("orWhereIn requires at least one preceding where condition");
+    }
+    SqlClause clause = buildInClause(column, values);
+    whereClauses.add(WhereClause.or(clause.clause(), clause.values()));
+    return this;
+  }
+
   public SqlQuery condition(String clause, Object... values) {
     ensureComposable();
-    whereClauses.add(WhereClause.raw(clause, sanitize(values)));
+    String fragment = normalize(clause);
+    whereClauses.add(
+        whereClauses.isEmpty()
+            ? WhereClause.initial(fragment, sanitize(values))
+            : WhereClause.and(fragment, sanitize(values)));
     return this;
   }
 
@@ -224,6 +265,18 @@ public class SqlQuery {
     return primaryKeyName;
   }
 
+  public Kind kind() {
+    return kind;
+  }
+
+  public boolean isFragment() {
+    return kind == Kind.FRAGMENT || kind == Kind.RAW;
+  }
+
+  public boolean isStatement() {
+    return kind == Kind.STATEMENT || kind == Kind.RAW;
+  }
+
   public boolean isRaw() {
     return mode == Mode.RAW;
   }
@@ -261,10 +314,35 @@ public class SqlQuery {
     if (values == null) {
       return new Object[0];
     }
-    if (values.length == 1 && values[0] == null) {
-      return new Object[0];
-    }
     return values;
+  }
+
+  private static String joinColumns(String... columns) {
+    if (columns == null || columns.length == 0) {
+      throw new IllegalArgumentException("At least one column must be specified");
+    }
+    return Arrays.stream(columns)
+        .map(
+            column -> {
+              if (column == null || column.isBlank()) {
+                throw new IllegalArgumentException("Select columns must not be blank");
+              }
+              return column.trim();
+            })
+        .collect(Collectors.joining(", "));
+  }
+
+  private static SqlClause buildInClause(String column, Collection<?> values) {
+    String normalizedColumn = normalize(column);
+    if (normalizedColumn.isEmpty()) {
+      throw new IllegalArgumentException("Column must not be blank");
+    }
+    Objects.requireNonNull(values, "IN values must not be null");
+    if (values.isEmpty()) {
+      return new SqlClause("1 = 0", new Object[0]);
+    }
+    String placeholders = String.join(", ", Collections.nCopies(values.size(), "?"));
+    return new SqlClause(normalizedColumn + " IN (" + placeholders + ")", values.toArray());
   }
 
   private static String normalize(String fragment) {
@@ -279,7 +357,13 @@ public class SqlQuery {
     DESC
   }
 
-  private static class WhereClause {
+  public enum Kind {
+    FRAGMENT,
+    STATEMENT,
+    RAW
+  }
+
+  private static final class WhereClause {
     private final String connective;
     private final String fragment;
     private final Object[] values;
@@ -290,6 +374,10 @@ public class SqlQuery {
       this.fragment = fragment;
       this.values = values != null ? values : new Object[0];
       this.raw = raw;
+    }
+
+    Object[] values() {
+      return values;
     }
 
     static WhereClause initial(String fragment, Object[] values) {
@@ -304,14 +392,6 @@ public class SqlQuery {
       return new WhereClause("OR", fragment, values, false);
     }
 
-    static WhereClause raw(String fragment, Object[] values) {
-      return new WhereClause(null, fragment, values, true);
-    }
-
-    Object[] values() {
-      return values;
-    }
-
     String render(boolean first) {
       if (raw) {
         return fragment;
@@ -323,7 +403,7 @@ public class SqlQuery {
     }
   }
 
-  private static class OrderBy {
+  private static final class OrderBy {
     private final String expression;
     private final Direction direction;
 

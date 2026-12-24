@@ -13,17 +13,40 @@
 
 package org.viablespark.persistence;
 
+import java.io.Serializable;
 import java.util.Objects;
+import java.util.UUID;
 
-public class RefValue {
+public class RefValue implements Serializable {
+  private static final long serialVersionUID = 1L;
   private String value;
-  private Pair<String, Long> ref;
+  private Pair<String, Object> ref;
 
   public RefValue() {}
 
-  public RefValue(String value, Pair<String, Long> ref) {
+  public RefValue(String value, Pair<String, ?> ref) {
     this.value = value;
-    this.ref = ref;
+    setReference(ref);
+  }
+
+  public static RefValue of(String value, String column, Object referenceValue) {
+    return new RefValue(value, Pair.of(column, referenceValue));
+  }
+
+  /**
+   * Creates a reference carrying only the foreign-key value. The persistence column comes from the
+   * entity's {@code @Ref(value = "...")} annotation.
+   */
+  public static RefValue ofId(Object referenceValue) {
+    return ofId(referenceValue, null);
+  }
+
+  /**
+   * Creates a reference carrying the foreign-key value and an optional display label, without
+   * repeating the persistence column name declared by {@code @Ref(value = "...")}.
+   */
+  public static RefValue ofId(Object referenceValue, String label) {
+    return new RefValue(label, Pair.of(null, referenceValue));
   }
 
   public String getValue() {
@@ -34,12 +57,63 @@ public class RefValue {
     this.value = value;
   }
 
+  @SuppressWarnings({"unchecked", "rawtypes"})
   public Pair<String, Long> getRef() {
-    return ref;
+    if (ref == null) {
+      return null;
+    }
+    return (Pair) ref;
   }
 
   public void setRef(Pair<String, Long> ref) {
-    this.ref = ref;
+    setReference(ref);
+  }
+
+  public Pair<String, Object> reference() {
+    return ref == null ? null : Pair.of(ref.getKey(), ref.getValue());
+  }
+
+  public void setReference(Pair<String, ?> ref) {
+    if (ref == null) {
+      this.ref = null;
+      return;
+    }
+    Key normalized = Key.of(ref.getKey(), ref.getValue());
+    this.ref = Pair.of(ref.getKey(), normalized.value(ref.getKey()));
+  }
+
+  public Object referenceValue() {
+    return ref == null ? null : ref.getValue();
+  }
+
+  public <T> T referenceValue(Class<T> type) {
+    if (ref == null) {
+      return null;
+    }
+    return Key.of(ref.getKey(), ref.getValue()).value(ref.getKey(), type);
+  }
+
+  /** Returns the foreign-key value as a {@link Long}, or {@code null} if unset. */
+  public Long asLong() {
+    Object id = referenceValue();
+    if (id == null) {
+      return null;
+    }
+    if (id instanceof Long) {
+      return (Long) id;
+    }
+    throw new IllegalStateException(
+        "Reference value is " + id.getClass().getSimpleName() + ", not Long");
+  }
+
+  /** Returns the foreign-key value as a {@link UUID}, or {@code null} if unset. */
+  public UUID asUuid() {
+    return referenceValue(UUID.class);
+  }
+
+  /** Returns the foreign-key value as a {@link String}, or {@code null} if unset. */
+  public String asString() {
+    return referenceValue(String.class);
   }
 
   @Override
@@ -56,5 +130,10 @@ public class RefValue {
   @Override
   public int hashCode() {
     return Objects.hash(value, ref);
+  }
+
+  @Override
+  public String toString() {
+    return "RefValue{id=" + referenceValue() + ", label=" + value + '}';
   }
 }

@@ -13,7 +13,10 @@
 
 package org.viablespark.persistence.dsl;
 
-public class SqlClause {
+import java.util.Arrays;
+import java.util.Objects;
+
+public final class SqlClause {
 
   private final String clause;
   private final Object[] values;
@@ -29,5 +32,25 @@ public class SqlClause {
 
   public Object[] values() {
     return values;
+  }
+
+  @Override
+  public boolean equals(Object o) {
+    if (this == o) return true;
+    if (!(o instanceof SqlClause)) return false;
+    SqlClause that = (SqlClause) o;
+    return Objects.equals(clause, that.clause) && Arrays.equals(values, that.values);
+  }
+
+  @Override
+  public int hashCode() {
+    int result = Objects.hash(clause);
+    result = 31 * result + Arrays.hashCode(values);
+    return result;
+  }
+
+  @Override
+  public String toString() {
+    return "SqlClause[clause=" + clause + ", values=" + Arrays.toString(values) + "]";
   }
 }

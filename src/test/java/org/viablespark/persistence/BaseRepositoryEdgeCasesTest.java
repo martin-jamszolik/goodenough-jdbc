@@ -30,6 +30,7 @@ import org.junit.jupiter.api.TestInstance;
 import org.junit.jupiter.api.TestInstance.Lifecycle;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabase;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
 import org.viablespark.persistence.dsl.SqlQuery;
@@ -60,8 +61,11 @@ public class BaseRepositoryEdgeCasesTest {
     try {
       repository.save(proposal);
     } catch (RuntimeException e) {
-      assertTrue(e.getMessage().contains("Failed to save entity"));
+      assertTrue(e instanceof DataAccessException);
+      return;
     }
+    org.junit.jupiter.api.Assertions.fail(
+        "Expected the database constraint to reject the proposal");
   }
 
   @Test
@@ -95,7 +99,7 @@ public class BaseRepositoryEdgeCasesTest {
   @Test
   public void testQueryWithCustomMapper() {
     SqlQuery query = SqlQuery.raw("SELECT * FROM est_proposal WHERE pr_key > ?", 0);
-    PersistableMapper<Proposal> mapper = PersistableRowMapper.of(Proposal.class);
+    RowMapper<Proposal> mapper = PersistableRowMapper.of(Proposal.class);
     List<Proposal> results = repository.query(query, mapper);
     assertNotNull(results);
   }
@@ -225,7 +229,7 @@ public class BaseRepositoryEdgeCasesTest {
   @Test
   public void testCustomQueryWithException() {
     SqlQuery badQuery = SqlQuery.raw("SELECT * FROM nonexistent_table");
-    PersistableMapper<Proposal> mapper = PersistableRowMapper.of(Proposal.class);
+    RowMapper<Proposal> mapper = PersistableRowMapper.of(Proposal.class);
 
     Exception exception =
         assertThrows(

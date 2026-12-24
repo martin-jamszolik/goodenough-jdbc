@@ -16,8 +16,7 @@ import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import org.junit.jupiter.api.Test;
-import org.springframework.jdbc.support.rowset.SqlRowSet;
-import org.springframework.jdbc.support.rowset.SqlRowSetMetaData;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.viablespark.persistence.dsl.Named;
 import org.viablespark.persistence.dsl.PrimaryKey;
 import org.viablespark.persistence.dsl.Ref;
@@ -38,7 +37,7 @@ class PersistableRowMapperAdvancedTest {
     when(metaData.getColumnCount()).thenReturn(2);
     when(metaData.getColumnLabel(1)).thenReturn("id");
     when(metaData.getColumnLabel(2)).thenReturn("name");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
     when(rs.getString(2)).thenReturn("Test");
     when(rs.getObject(2)).thenReturn("Test");
 
@@ -61,7 +60,7 @@ class PersistableRowMapperAdvancedTest {
     when(metaData.getColumnCount()).thenReturn(2);
     when(metaData.getColumnLabel(1)).thenReturn("id");
     when(metaData.getColumnLabel(2)).thenReturn("created_date");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
 
     Timestamp timestamp = Timestamp.valueOf(LocalDateTime.of(2024, 1, 15, 10, 30));
     when(rs.getObject(2)).thenReturn(timestamp);
@@ -82,13 +81,33 @@ class PersistableRowMapperAdvancedTest {
     when(metaData.getColumnCount()).thenReturn(2);
     when(metaData.getColumnLabel(1)).thenReturn("id");
     when(metaData.getColumnLabel(2)).thenReturn("created_date");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
     when(rs.getObject(2)).thenReturn(null);
     when(rs.wasNull()).thenReturn(true);
 
     EntityWithLocalDateField result = mapper.mapRow(rs, 1);
     assertNotNull(result);
     assertNull(result.getCreatedDate());
+  }
+
+  @Test
+  void mapsRefValueWithoutLabelAttribute() throws SQLException {
+    var mapper = PersistableRowMapper.of(EntityWithValueOnlyRefValue.class);
+    ResultSet rs = mock(ResultSet.class);
+    ResultSetMetaData metaData = mock(ResultSetMetaData.class);
+
+    when(rs.getMetaData()).thenReturn(metaData);
+    when(metaData.getColumnCount()).thenReturn(2);
+    when(metaData.getColumnLabel(1)).thenReturn("id");
+    when(metaData.getColumnLabel(2)).thenReturn("supplier_id");
+    when(rs.getObject(1)).thenReturn(1L);
+    when(rs.getObject(2)).thenReturn(42L);
+    when(rs.wasNull()).thenReturn(false);
+
+    EntityWithValueOnlyRefValue result = mapper.mapRow(rs, 1);
+    assertNotNull(result.getSupplier());
+    assertEquals(42L, result.getSupplier().asLong());
+    assertNull(result.getSupplier().getValue());
   }
 
   @Test
@@ -100,12 +119,11 @@ class PersistableRowMapperAdvancedTest {
     when(rs.getMetaData()).thenReturn(metaData);
     when(metaData.getColumnCount()).thenReturn(1);
     when(metaData.getColumnLabel(1)).thenReturn("id");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
     when(rs.wasNull()).thenReturn(false);
 
-    // Missing label in @Ref should cause SQLException
     SQLException thrown = assertThrows(SQLException.class, () -> mapper.mapRow(rs, 1));
-    assertTrue(thrown.getMessage().contains("@Ref") && thrown.getMessage().contains("label"));
+    assertTrue(thrown.getMessage().contains("@Ref") && thrown.getMessage().contains("value"));
   }
 
   @Test
@@ -126,6 +144,20 @@ class PersistableRowMapperAdvancedTest {
   }
 
   @Test
+  void rejectsNullPrimaryKeyValue() throws SQLException {
+    var mapper = PersistableRowMapper.of(TestEntityWithPK.class);
+    ResultSet rs = mock(ResultSet.class);
+    ResultSetMetaData metaData = mock(ResultSetMetaData.class);
+    when(rs.getMetaData()).thenReturn(metaData);
+    when(metaData.getColumnCount()).thenReturn(1);
+    when(metaData.getColumnLabel(1)).thenReturn("id");
+    when(rs.getObject(1)).thenReturn(null);
+
+    SQLException thrown = assertThrows(SQLException.class, () -> mapper.mapRow(rs, 1));
+    assertTrue(thrown.getMessage().contains("was null"));
+  }
+
+  @Test
   void handlesMissingRefColumn() throws SQLException {
     var mapper = PersistableRowMapper.of(EntityWithRef.class);
     ResultSet rs = mock(ResultSet.class);
@@ -134,7 +166,7 @@ class PersistableRowMapperAdvancedTest {
     when(rs.getMetaData()).thenReturn(metaData);
     when(metaData.getColumnCount()).thenReturn(1);
     when(metaData.getColumnLabel(1)).thenReturn("id");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
     when(rs.wasNull()).thenReturn(false);
 
     // Missing foreign key column should cause SQLException
@@ -151,7 +183,7 @@ class PersistableRowMapperAdvancedTest {
     when(rs.getMetaData()).thenReturn(metaData);
     when(metaData.getColumnCount()).thenReturn(1);
     when(metaData.getColumnLabel(1)).thenReturn("id");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
     when(rs.wasNull()).thenReturn(false);
 
     SQLException thrown = assertThrows(SQLException.class, () -> mapper.mapRow(rs, 1));
@@ -162,22 +194,20 @@ class PersistableRowMapperAdvancedTest {
   }
 
   @Test
-  void handlesSqlRowSetProxyException() throws Exception {
+  void mapRowUncheckedWrapsResultSetFailure() throws Exception {
     var mapper = PersistableRowMapper.of(TestEntityWithPK.class);
-    SqlRowSet mockRowSet = mock(SqlRowSet.class);
-    SqlRowSetMetaData mockMetaData = mock(SqlRowSetMetaData.class);
+    ResultSet rs = mock(ResultSet.class);
+    ResultSetMetaData metaData = mock(ResultSetMetaData.class);
 
-    when(mockRowSet.getMetaData()).thenReturn(mockMetaData);
-    when(mockMetaData.getColumnCount()).thenReturn(2);
-    when(mockMetaData.getColumnLabel(1)).thenReturn("id");
-    when(mockMetaData.getColumnLabel(2)).thenReturn("name");
+    when(rs.getMetaData()).thenReturn(metaData);
+    when(metaData.getColumnCount()).thenReturn(2);
+    when(metaData.getColumnLabel(1)).thenReturn("id");
+    when(metaData.getColumnLabel(2)).thenReturn("name");
+    when(rs.getObject(anyInt())).thenThrow(new RuntimeException("Database error"));
 
-    // Simulate exception when accessing data
-    when(mockRowSet.getLong(anyInt())).thenThrow(new RuntimeException("Database error"));
-
-    RuntimeException thrown =
-        assertThrows(RuntimeException.class, () -> mapper.mapRow(mockRowSet, 1));
-    assertTrue(thrown.getMessage().contains("Failed to map row"));
+    UncategorizedSQLException thrown =
+        assertThrows(UncategorizedSQLException.class, () -> mapper.mapRowUnchecked(rs, 1));
+    assertTrue(thrown.getSQLException().getMessage().contains("Failed to map result set row"));
   }
 
   @Test
@@ -190,7 +220,7 @@ class PersistableRowMapperAdvancedTest {
     when(metaData.getColumnCount()).thenReturn(2);
     when(metaData.getColumnLabel(1)).thenReturn("id");
     when(metaData.getColumnLabel(2)).thenReturn("count");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
     when(rs.getObject(2)).thenReturn(42L); // Long value for integer field
     when(rs.wasNull()).thenReturn(false);
 
@@ -209,7 +239,7 @@ class PersistableRowMapperAdvancedTest {
     when(metaData.getColumnCount()).thenReturn(2);
     when(metaData.getColumnLabel(1)).thenReturn("id");
     when(metaData.getColumnLabel(2)).thenReturn("count");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
     when(rs.getObject(2)).thenReturn(Long.MAX_VALUE); // Value too large for int
     when(rs.wasNull()).thenReturn(false);
 
@@ -227,7 +257,7 @@ class PersistableRowMapperAdvancedTest {
     when(metaData.getColumnCount()).thenReturn(2);
     when(metaData.getColumnLabel(1)).thenReturn("id");
     when(metaData.getColumnLabel(2)).thenReturn("custom_ref_id");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
     when(rs.getLong(2)).thenReturn(99L);
     when(rs.wasNull()).thenReturn(false);
 
@@ -237,10 +267,11 @@ class PersistableRowMapperAdvancedTest {
   }
 
   @Test
-  void handlesMethodInvocationOnProxy() throws Exception {
-    // Complex proxy behavior with SqlRowSet - better tested through integration tests
-    var mapper = PersistableRowMapper.of(TestEntityWithPK.class);
-    assertNotNull(mapper);
+  void handlesMapperCacheIdentity() {
+    var first = PersistableRowMapper.of(TestEntityWithPK.class);
+    var second = PersistableRowMapper.of(TestEntityWithPK.class);
+    assertNotNull(first);
+    assertEquals(first, second);
   }
 
   @Test
@@ -253,7 +284,7 @@ class PersistableRowMapperAdvancedTest {
     when(metaData.getColumnCount()).thenReturn(2);
     when(metaData.getColumnLabel(1)).thenReturn("id");
     when(metaData.getColumnLabel(2)).thenReturn("created_date");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
 
     java.sql.Date sqlDate = java.sql.Date.valueOf("2024-01-15");
     when(rs.getObject(2)).thenReturn(sqlDate);
@@ -274,7 +305,7 @@ class PersistableRowMapperAdvancedTest {
     when(metaData.getColumnCount()).thenReturn(2);
     when(metaData.getColumnLabel(1)).thenReturn("id");
     when(metaData.getColumnLabel(2)).thenReturn("created_date");
-    when(rs.getLong(1)).thenReturn(1L);
+    when(rs.getObject(1)).thenReturn(1L);
 
     LocalDate localDate = LocalDate.of(2024, 1, 15);
     when(rs.getObject(2)).thenReturn(localDate);
@@ -337,10 +368,35 @@ class PersistableRowMapperAdvancedTest {
   }
 
   @PrimaryKey("id")
+  static class EntityWithValueOnlyRefValue implements Persistable {
+    private Key refs;
+    private RefValue supplier;
+
+    @Ref(value = "supplier_id")
+    public RefValue getSupplier() {
+      return supplier;
+    }
+
+    public void setSupplier(RefValue supplier) {
+      this.supplier = supplier;
+    }
+
+    @Override
+    public Key getRefs() {
+      return refs;
+    }
+
+    @Override
+    public void setRefs(Key key) {
+      this.refs = key;
+    }
+  }
+
+  @PrimaryKey("id")
   static class EntityWithInvalidRefValue implements Persistable {
     private Key refs;
 
-    @Ref(value = "supplier_id", label = "") // Missing label
+    @Ref(label = "supplier_name") // Missing value
     public RefValue getSupplier() {
       return null;
     }

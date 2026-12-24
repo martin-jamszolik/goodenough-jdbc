@@ -13,10 +13,12 @@
 
 package org.viablespark.persistence;
 
+import java.io.Serializable;
 import java.util.Objects;
 
-public class Pair<T, Y> {
+public class Pair<T, Y> implements Serializable {
 
+  private static final long serialVersionUID = 1L;
   private T key;
   private Y value;
 
@@ -54,9 +56,7 @@ public class Pair<T, Y> {
 
   @Override
   public int hashCode() {
-    int hash = 5;
-    hash = 37 * hash + Objects.hashCode(this.key);
-    return hash;
+    return Objects.hash(key, value);
   }
 
   @Override
