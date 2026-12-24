@@ -21,12 +21,10 @@ import java.util.Objects;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.BeanUtils;
 import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.RowMapper;
-import org.springframework.jdbc.core.SingleColumnRowMapper;
 import org.viablespark.persistence.dsl.SqlQuery;
 import org.viablespark.persistence.validation.SqlQueryValidator;
 
@@ -81,7 +79,7 @@ public class JdbcQueries {
   public <T> List<T> queryProjection(SqlQuery query, Class<T> projectionType) {
     requireStatement(query, "queryProjection");
     SqlQueryValidator.assertPlaceholderCount(query);
-    return queryRows(query.sql(), query.values(), projectionMapper(projectionType));
+    return queryRows(query.sql(), query.values(), ProjectionMapper.of(projectionType));
   }
 
   /**
@@ -113,13 +111,8 @@ public class JdbcQueries {
     requireStatement(query, "queryProjectionOne");
     SqlQueryValidator.assertPlaceholderCount(query);
     return singleResult(
-        queryAtMostTwo(query.sql(), projectionMapper(projectionType), query.values()), query.sql());
-  }
-
-  private static <T> RowMapper<T> projectionMapper(Class<T> type) {
-    return BeanUtils.isSimpleProperty(type)
-        ? SingleColumnRowMapper.newInstance(type)
-        : DataClassRowMapper.newInstance(type);
+        queryAtMostTwo(query.sql(), ProjectionMapper.of(projectionType), query.values()),
+        query.sql());
   }
 
   protected <T> Optional<T> singleResult(List<T> results, String sql) {
@@ -137,7 +130,7 @@ public class JdbcQueries {
     try {
       return jdbc.query(
           sql,
-          (ResultSetExtractor<List<T>>) rs -> mapAtMostTwo(rs, mapper),
+          (ResultSetExtractor<List<T>>) rs -> mapAtMostTwo(rs, forOneQuery(mapper)),
           BoundNull.replaceNulls(args));
     } catch (RuntimeException ex) {
       log.error("Failed to execute single-result query for SQL [{}]", sql, ex);
@@ -146,7 +139,14 @@ public class JdbcQueries {
   }
 
   protected <T> List<T> queryRows(String sql, Object[] values, RowMapper<T> mapper) {
-    return jdbc.query(sql, mapper, BoundNull.replaceNulls(values));
+    return jdbc.query(sql, forOneQuery(mapper), BoundNull.replaceNulls(values));
+  }
+
+  @SuppressWarnings("unchecked")
+  private static <T> RowMapper<T> forOneQuery(RowMapper<T> mapper) {
+    return mapper instanceof PersistableRowMapper<?> shared
+        ? (RowMapper<T>) shared.forOneQuery()
+        : mapper;
   }
 
   protected void requireStatement(SqlQuery query, String method) {

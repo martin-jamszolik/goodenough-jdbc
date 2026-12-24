@@ -261,10 +261,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   public Optional<E> get(Key key, Class<E> cls) {
     WithSql.validateKey(cls, key);
     SqlClause predicate = keyPredicate(key);
-    String sql =
-        String.format(
-            "SELECT %s FROM %s WHERE %s",
-            selectClause(cls, keyNames(key)), deriveEntityName(cls), predicate.clause());
+    String sql = selectFrom(cls, keyNames(key)) + " WHERE " + predicate.clause();
     if (log.isDebugEnabled()) {
       log.debug("Fetching {} using SQL [{}] and key {}", cls.getSimpleName(), sql, key);
     }
@@ -296,10 +293,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     requireFragment(query, "queryEntity");
     List<String> primaryKeyNames = primaryKeyNames(cls, query);
     SqlQueryValidator.assertPlaceholderCount(query);
-    String sql =
-        String.format(
-            "SELECT %s FROM %s %s",
-            selectClause(cls, primaryKeyNames), deriveEntityName(cls), query.sql());
+    String sql = selectFrom(cls, primaryKeyNames) + " " + query.sql();
     if (log.isDebugEnabled()) {
       log.debug(
           "Executing queryEntity for {} with SQL [{}] and values {}",
@@ -340,10 +334,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     requireFragment(query, "queryOne");
     List<String> primaryKeyNames = primaryKeyNames(cls, query);
     SqlQueryValidator.assertPlaceholderCount(query);
-    String sql =
-        String.format(
-            "SELECT %s FROM %s %s",
-            selectClause(cls, primaryKeyNames), deriveEntityName(cls), query.sql());
+    String sql = selectFrom(cls, primaryKeyNames) + " " + query.sql();
     return singleResult(queryAtMostTwo(sql, PersistableRowMapper.of(cls), query.values()), sql);
   }
 
@@ -354,8 +345,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   public boolean exists(Key key, Class<E> cls) {
     WithSql.validateKey(cls, key);
     SqlClause predicate = keyPredicate(key);
-    String sql =
-        String.format("SELECT 1 FROM %s WHERE %s", deriveEntityName(cls), predicate.clause());
+    String sql = "SELECT 1 FROM " + deriveEntityName(cls) + " WHERE " + predicate.clause();
     ResultSetExtractor<Boolean> anyRow = ResultSet::next;
     return Boolean.TRUE.equals(jdbc.query(sql, anyRow, BoundNull.replaceNulls(predicate.values())));
   }
@@ -391,7 +381,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   /**
    * Updates the entities as JDBC batches and returns the affected counts unchecked. Entities with a
    * {@link org.viablespark.persistence.dsl.Version} are checked, and any mismatch throws; they are
-   * batched only on MariaDB, because other drivers may not report batch counts.
+   * batched only on MariaDB and PostgreSQL, because other drivers may not report batch counts.
    */
   public int[] updateAll(List<E> entities) {
     int[] updated =
@@ -468,6 +458,10 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     return WithSql.getEntityName(cls);
   }
 
+  private String selectFrom(Class<?> cls, Collection<String> primaryKeyNames) {
+    return "SELECT " + selectClause(cls, primaryKeyNames) + " FROM " + deriveEntityName(cls);
+  }
+
   private String selectClause(Class<?> cls, Collection<String> primaryKeyNames) {
     if (primaryKeyNames == null || primaryKeyNames.isEmpty()) {
       return WithSql.getSelectClause(cls);
@@ -521,20 +515,25 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   }
 
   /**
-   * Updates rows with a reliable count for each. MariaDB Connector/J 3 reports exact counts for a
-   * batch when generated keys are requested, whatever its bulk settings; other drivers may hide
-   * them behind {@link Statement#SUCCESS_NO_INFO}, so their rows are sent one by one.
+   * Updates rows with a reliable count for each, in one batch where the driver is known to report
+   * exact counts. Other drivers may hide them behind {@link Statement#SUCCESS_NO_INFO}, so their
+   * rows are sent one by one.
    */
   private int[] countedUpdates(String sql, List<IndexedArgs> rows) {
     return jdbc.execute(
         (Connection connection) ->
-            connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS),
+            // MariaDB skips its uncounted bulk protocol when generated keys are requested. Others
+            // must not be asked: PostgreSQL would return every column of every affected row.
+            isMariaDb3(connection.getMetaData())
+                ? connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS)
+                : connection.prepareStatement(sql),
         (PreparedStatement statement) -> {
           DatabaseMetaData driver = statement.getConnection().getMetaData();
-          boolean batch = BoundNull.isMariaDb(driver) && driver.getDriverMajorVersion() >= 3;
+          boolean batch = isMariaDb3(driver) || isPostgres(driver);
+          BoundNull nulls = new BoundNull();
           int[] counts = new int[rows.size()];
           for (int i = 0; i < counts.length; i++) {
-            Object[] arguments = BoundNull.replaceNulls(rows.get(i).args());
+            Object[] arguments = nulls.replaceIn(rows.get(i).args());
             new ArgumentPreparedStatementSetter(arguments).setValues(statement);
             if (batch) {
               statement.addBatch();
@@ -544,6 +543,14 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
           }
           return batch ? statement.executeBatch() : counts;
         });
+  }
+
+  private static boolean isMariaDb3(DatabaseMetaData driver) throws SQLException {
+    return BoundNull.isMariaDb(driver) && driver.getDriverMajorVersion() >= 3;
+  }
+
+  private static boolean isPostgres(DatabaseMetaData driver) throws SQLException {
+    return String.valueOf(driver.getDriverName()).startsWith("PostgreSQL");
   }
 
   private BatchStatement buildStatement(E entity, StatementFactory<E> statementFactory) {
@@ -558,9 +565,11 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     return executeGrouped(
         entities,
         statementFactory,
-        (sql, rows) ->
-            jdbc.batchUpdate(
-                sql, rows.stream().map(row -> BoundNull.replaceNulls(row.args())).toList()));
+        (sql, rows) -> {
+          BoundNull nulls = new BoundNull();
+          return jdbc.batchUpdate(
+              sql, rows.stream().map(row -> nulls.replaceIn(row.args())).toList());
+        });
   }
 
   private int[] executeGrouped(

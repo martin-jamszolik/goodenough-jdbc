@@ -44,6 +44,7 @@ public class OverheadBenchmark {
   private static final int ROWS = 500;
 
   private BaseRepository<Item> items;
+  private BaseRepository<LinkedItem> linked;
   private PlainSql plain;
   private Item stored;
 
@@ -58,10 +59,12 @@ public class OverheadBenchmark {
             + PlainSql.CREATE_COLUMNS.replace(" NULL", "").replace("BIGINT DEFAULT 0", "BIGINT")
             + ")");
     items = new BaseRepository<>(jdbc, Item.class) {};
+    linked = new BaseRepository<>(jdbc, LinkedItem.class) {};
     plain = new PlainSql(jdbc);
     for (int i = 0; i < ROWS; i++) {
       items.save(Item.sample(i));
     }
+    jdbc.update("UPDATE ge_perf_item SET owner_key = 3, buyer_key = 4");
     stored = Item.sample(1);
     stored.setRefs(Key.of("item_key", 1L));
   }
@@ -95,5 +98,45 @@ public class OverheadBenchmark {
   @Benchmark
   public List<Item> list500Plain() {
     return plain.list(ROWS);
+  }
+
+  @Benchmark
+  public Object findByHand() {
+    return plain.findByHand(1L);
+  }
+
+  @Benchmark
+  public List<Item> list500ByHand() {
+    return plain.listByHand(ROWS);
+  }
+
+  @Benchmark
+  public List<LinkedItem> linked500Library() {
+    return linked.queryEntity(
+        new SqlQuery().where("item_key > ?", 0).orderBy("item_key").limit(ROWS));
+  }
+
+  @Benchmark
+  public List<LinkedItem> linked500ByHand() {
+    return plain.listLinkedByHand(ROWS);
+  }
+
+  @Benchmark
+  public Object projectionOneLibrary() {
+    return items.queryProjectionOne(
+        SqlQuery.statement(PlainSql.SUMMARIES + "WHERE item_key = ?", 1L), ItemSummary.class);
+  }
+
+  @Benchmark
+  public List<ItemSummary> projection500Library() {
+    return items.queryProjection(
+        SqlQuery.statement(
+            PlainSql.SUMMARIES + "WHERE item_key > ? ORDER BY item_key LIMIT " + ROWS, 0),
+        ItemSummary.class);
+  }
+
+  @Benchmark
+  public List<ItemSummary> projection500ByHand() {
+    return plain.summariesByHand(ROWS);
   }
 }

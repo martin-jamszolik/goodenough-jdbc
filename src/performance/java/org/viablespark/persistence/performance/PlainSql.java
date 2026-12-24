@@ -14,12 +14,17 @@
 package org.viablespark.persistence.performance;
 
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.util.List;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
+import org.viablespark.persistence.Key;
 
 /** The same operations as a careful developer would write them directly on JdbcTemplate. */
 final class PlainSql {
@@ -39,9 +44,21 @@ final class PlainSql {
       "name VARCHAR(80), item_status VARCHAR(20), quantity INT, unit_price DECIMAL(12,2),"
           + " due_date DATE, created_at TIMESTAMP NULL, is_active BOOLEAN,"
           + " description VARCHAR(500), notes VARCHAR(500), approved_by BIGINT,"
-          + " approved_on DATE NULL, external_code VARCHAR(40), revision BIGINT DEFAULT 0";
+          + " approved_on DATE NULL, external_code VARCHAR(40), owner_key BIGINT, buyer_key BIGINT,"
+          + " revision BIGINT DEFAULT 0";
 
   private static final BeanPropertyRowMapper<Item> MAPPER = new BeanPropertyRowMapper<>(Item.class);
+
+  static final String SUMMARIES =
+      "SELECT name,item_status,quantity,unit_price,external_code FROM ge_perf_item ";
+  private static final RowMapper<ItemSummary> SUMMARY_BY_HAND =
+      (rs, row) ->
+          new ItemSummary(
+              rs.getString("name"),
+              rs.getString("item_status"),
+              rs.getObject("quantity", Integer.class),
+              rs.getBigDecimal("unit_price"),
+              rs.getString("external_code"));
 
   private final JdbcTemplate jdbc;
 
@@ -105,5 +122,53 @@ final class PlainSql {
 
   List<Item> list(int limit) {
     return jdbc.query(SELECT + "WHERE item_key > ? ORDER BY item_key LIMIT " + limit, MAPPER, 0);
+  }
+
+  Item findByHand(long key) {
+    return jdbc.queryForObject(
+        SELECT + "WHERE item_key = ?", (rs, row) -> mapByHand(rs, new Item()), key);
+  }
+
+  List<Item> listByHand(int limit) {
+    return jdbc.query(
+        SELECT + "WHERE item_key > ? ORDER BY item_key LIMIT " + limit,
+        (rs, row) -> mapByHand(rs, new Item()),
+        0);
+  }
+
+  List<LinkedItem> listLinkedByHand(int limit) {
+    return jdbc.query(
+        SELECT.replace(" FROM", ",owner_key,buyer_key FROM")
+            + "WHERE item_key > ? ORDER BY item_key LIMIT "
+            + limit,
+        (rs, row) -> {
+          LinkedItem item = mapByHand(rs, new LinkedItem());
+          item.setOwner(LinkedItem.reference(rs.getLong("owner_key")));
+          item.setBuyer(LinkedItem.reference(rs.getLong("buyer_key")));
+          return item;
+        },
+        0);
+  }
+
+  List<ItemSummary> summariesByHand(int limit) {
+    return jdbc.query(
+        SUMMARIES + "WHERE item_key > ? ORDER BY item_key LIMIT " + limit, SUMMARY_BY_HAND, 0);
+  }
+
+  private static <T extends Item> T mapByHand(ResultSet rs, T item) throws SQLException {
+    item.setRefs(Key.of("item_key", rs.getLong("item_key")));
+    item.setName(rs.getString("name"));
+    item.setStatus(rs.getString("status"));
+    item.setQuantity(rs.getObject("quantity", Integer.class));
+    item.setUnitPrice(rs.getBigDecimal("unit_price"));
+    item.setDueDate(rs.getObject("due_date", LocalDate.class));
+    item.setCreatedAt(rs.getObject("created_at", LocalDateTime.class));
+    item.setActive(rs.getObject("active", Boolean.class));
+    item.setDescription(rs.getString("description"));
+    item.setNotes(rs.getString("notes"));
+    item.setApprovedBy(rs.getObject("approved_by", Long.class));
+    item.setApprovedOn(rs.getObject("approved_on", LocalDate.class));
+    item.setExternalCode(rs.getString("external_code"));
+    return item;
   }
 }

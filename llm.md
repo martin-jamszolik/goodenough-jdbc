@@ -440,7 +440,7 @@ Prefer this explicit pattern over hidden lazy loading.
 - Spring JDBC is a published API dependency because its types (`JdbcTemplate`, `RowMapper`,
   `DataAccessException`) are exposed by repository contracts.
 - `insertAll`, `updateAll`, and `deleteAll` use JDBC batching and return unchecked affected counts.
-  A stale `@Version` throws; versioned rows are batched on MariaDB and sent one by one elsewhere.
+  A stale `@Version` throws; versioned rows are batched on MariaDB and PostgreSQL.
 - `save`, `updateFields`, and `delete` throw unless exactly one row is affected.
 - `saveAll` executes one save per entity to preserve generated-key behavior. That is one network
   round trip per entity, so prefer `insertAll`/`updateAll`, and never call `save` or `get` in a loop.

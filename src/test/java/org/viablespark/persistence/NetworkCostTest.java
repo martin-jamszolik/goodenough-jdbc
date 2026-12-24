@@ -55,6 +55,7 @@ class NetworkCostTest {
 
   private EmbeddedDatabase db;
   private final List<String> networkCalls = new ArrayList<>();
+  private final List<String> preparedWithKeys = new ArrayList<>();
   private boolean hideBatchCounts;
 
   @BeforeEach
@@ -129,6 +130,20 @@ class NetworkCostTest {
     assertEquals(1L, loaded.get(1).getRevision());
   }
 
+  @Test
+  void generatedKeysAreRequestedOnlyWhereTheyAreFree() {
+    for (String driver : List.of("PostgreSQL JDBC Driver", "Other Driver", MARIADB)) {
+      BaseRepository<VersionedTicket> versioned = repository(driver, VersionedTicket.class);
+      versioned.insertAll(List.of(versionedTicket("a"), versionedTicket("b")));
+      List<VersionedTicket> loaded = versioned.queryEntity(new SqlQuery().orderBy("id"));
+      loaded.forEach(ticket -> ticket.setNotes("set"));
+      preparedWithKeys.clear();
+      assertTrips(driver.startsWith("Other") ? 2 : 1, () -> versioned.updateAll(loaded));
+      assertTrips(driver.startsWith("Other") ? 2 : 1, () -> versioned.deleteAll(loaded));
+      assertEquals(driver.equals(MARIADB) ? 2 : 0, preparedWithKeys.size(), driver);
+    }
+  }
+
   private void assertTrips(int expected, Runnable operation) {
     networkCalls.clear();
     operation.run();
@@ -160,6 +175,9 @@ class NetworkCostTest {
               String name = method.getName();
               if (name.startsWith("execute") || name.equals("getParameterMetaData")) {
                 networkCalls.add(name);
+              }
+              if (name.equals("prepareStatement") && args.length > 1) {
+                preparedWithKeys.add((String) args[0]);
               }
               if (name.equals("getDriverName")) {
                 return driver;

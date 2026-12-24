@@ -39,7 +39,7 @@ thing.
 
 - `@Version` optimistic locking for `save`, `updateFields`, `delete`, `updateAll`, and `deleteAll`,
   using Spring's `OptimisticLockingFailureException`. The last two batch versioned entities only
-  on MariaDB, because other drivers may not report batch counts.
+  on MariaDB and PostgreSQL, because other drivers may not report batch counts.
 - `updateWhere`, `deleteWhere`, `deleteById`, and `executeUpdate`. The first two refuse to run without
   a `WHERE` condition.
 - `findById`, and overloads of `get`, `queryEntity`, `queryOne`, `exists`, and `count` that infer the
@@ -51,6 +51,8 @@ thing.
 - A `null` value no longer costs an extra network round trip on MariaDB, in single writes, batches,
   or query parameters.
 - Mapping metadata is cached, so generating SQL no longer repeats annotation lookups on every call.
+- Rows are mapped without repeated reflection, and columns are located once per query. Projections to
+  records and immutable data classes no longer pay for a caught exception per column and row.
 - `exists` selects a constant instead of loading and mapping the row.
 
 ### Build

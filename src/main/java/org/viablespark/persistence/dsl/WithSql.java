@@ -96,6 +96,13 @@ public final class WithSql {
           return discoverSelectColumns(type);
         }
       };
+  private static final ClassValue<String> KEYED_SELECT_CLAUSE =
+      new ClassValue<>() {
+        @Override
+        protected String computeValue(Class<?> type) {
+          return createSelectClause(type, getPrimaryKeys(type));
+        }
+      };
   private static final ClassValue<Map<Method, Optional<String>>> COLUMN_NAMES =
       new ClassValue<>() {
         @Override
@@ -119,15 +126,20 @@ public final class WithSql {
   public WithSql() {}
 
   public static String getSelectClause(Class<?> cls, String... customFields) {
-    Set<String> columns = new LinkedHashSet<>();
-    if (customFields != null) {
-      Arrays.stream(customFields)
-          .filter(field -> field != null && !field.isBlank())
-          .forEach(columns::add);
-    }
+    List<String> leading =
+        customFields == null
+            ? List.of()
+            : Arrays.stream(customFields)
+                .filter(field -> field != null && !field.isBlank())
+                .toList();
+    return leading.equals(getPrimaryKeys(cls))
+        ? KEYED_SELECT_CLAUSE.get(cls)
+        : createSelectClause(cls, leading);
+  }
 
+  private static String createSelectClause(Class<?> cls, List<String> leading) {
+    Set<String> columns = new LinkedHashSet<>(leading);
     columns.addAll(SELECT_COLUMNS.get(cls));
-
     if (columns.isEmpty()) {
       throw new IllegalArgumentException("No selectable properties found for " + cls.getName());
     }

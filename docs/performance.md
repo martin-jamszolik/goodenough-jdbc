@@ -13,7 +13,7 @@ Measured on MariaDB 10.2 with Connector/J 3.5.9 behind a simulated 20 ms round t
 | `save`, `updateFields`, `updateWhere` | 1 | 1, or 2 when a value is `null` |
 | `findById`, `get`, `queryEntity`, `queryOne`, `exists`, `count`, `delete` | 1 | 1 |
 | `insertAll`, `updateAll`, 100 rows with `null` values | 1 | 2 |
-| `updateAll`, `deleteAll` with `@Version`, 100 rows | 1 on MariaDB, otherwise 1 per row | 1 to 2, unchecked |
+| `updateAll`, `deleteAll` with `@Version`, 100 rows | 1 on MariaDB and PostgreSQL, otherwise 1 per row | 1 to 2, unchecked |
 | `saveAll`, 100 rows | 100 | 100 |
 
 `saveAll` calls `save` for each entity. Use `insertAll` or `updateAll` when generated keys are not
@@ -22,8 +22,8 @@ needed. `RelationLoader` issues one query per relation, never one per parent.
 ## The hidden trip behind `null`
 
 For an untyped `null` argument, Spring asks the driver for the parameter type, and MariaDB
-Connector/J answers by preparing the statement on the server. The library avoids this for its own
-statements. For direct `JdbcTemplate` calls, turn it off for the whole application:
+Connector/J answers by preparing the statement on the server. PostgreSQL and MySQL do not pay this
+trip. The library avoids it for its own statements. For direct `JdbcTemplate` calls, turn it off for the whole application:
 
 ```
 -Dspring.jdbc.getParameterType.ignore=true
@@ -32,6 +32,23 @@ statements. For direct `JdbcTemplate` calls, turn it off for the whole applicati
 or put `spring.jdbc.getParameterType.ignore=true` in a `spring.properties` file at the classpath
 root (not Spring Boot's `application.properties`). The `generateSimpleParameterMetadata` URL option
 belongs to MySQL Connector/J and has no effect on the MariaDB 3.x driver.
+
+## CPU per row
+
+Times for 500 rows from in-memory HSQLDB on JDK 17; compare the columns, not the absolute values.
+
+| Read | Library | Spring mapper | Hand-written `RowMapper` |
+|---|---|---|---|
+| `queryEntity`, 13 columns | about 600 µs | about 600 µs | about 115 µs |
+| `queryEntity` with two `@Ref` | about 660 µs | - | about 145 µs |
+| `queryProjection` to a record | about 55 µs | about 3,000 µs | about 43 µs |
+
+Entities are mapped by Spring's `BeanPropertyRowMapper`, so prefer a record projection for large
+lists. `queryProjection` finds each column once per query, where `DataClassRowMapper` searches again
+on every row and catches an exception for each `snake_case` column.
+
+`PersistableRowMapper.of(...)` finds its columns once per query inside `query`, `queryRows`, and
+`queryRow`. Called by hand from another mapper, it has to look them up for each row.
 
 ## Around the call
 

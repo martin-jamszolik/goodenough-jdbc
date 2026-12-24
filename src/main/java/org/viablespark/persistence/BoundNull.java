@@ -17,32 +17,39 @@ import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Types;
+import java.util.Arrays;
 import org.springframework.jdbc.core.SqlTypeValue;
 import org.springframework.jdbc.core.StatementCreatorUtils;
 
 /**
  * An SQL {@code NULL} argument that costs no network round trip on MariaDB. Spring asks the driver
  * for the parameter type of an untyped null, which MariaDB Connector/J answers by preparing the
- * statement on the server. MariaDB ignores the type, so it is not worth asking for.
+ * statement on the server. MariaDB ignores the type, so it is not worth asking for. Other drivers
+ * keep the binding Spring chooses for them.
  */
 final class BoundNull implements SqlTypeValue {
 
-  private static final BoundNull INSTANCE = new BoundNull();
+  private Boolean mariaDb;
 
-  private BoundNull() {}
-
-  /** Returns arguments that bind like the originals, copying only when there is a null. */
-  static Object[] replaceNulls(Object[] arguments) {
+  /**
+   * Returns arguments that bind like the originals, copying only when there is a null. Use one
+   * instance per statement: it asks for the driver once.
+   */
+  Object[] replaceIn(Object[] arguments) {
     Object[] bound = arguments;
     for (int i = 0; i < arguments.length; i++) {
       if (arguments[i] == null) {
         if (bound == arguments) {
-          bound = java.util.Arrays.copyOf(arguments, arguments.length, Object[].class);
+          bound = Arrays.copyOf(arguments, arguments.length, Object[].class);
         }
-        bound[i] = INSTANCE;
+        bound[i] = this;
       }
     }
     return bound;
+  }
+
+  static Object[] replaceNulls(Object[] arguments) {
+    return new BoundNull().replaceIn(arguments);
   }
 
   static boolean isMariaDb(DatabaseMetaData metaData) throws SQLException {
@@ -53,7 +60,10 @@ final class BoundNull implements SqlTypeValue {
   @Override
   public void setTypeValue(PreparedStatement ps, int index, int sqlType, String typeName)
       throws SQLException {
-    if (isMariaDb(ps.getConnection().getMetaData())) {
+    if (mariaDb == null) {
+      mariaDb = isMariaDb(ps.getConnection().getMetaData());
+    }
+    if (mariaDb) {
       ps.setNull(index, Types.NULL);
     } else {
       StatementCreatorUtils.setParameterValue(ps, index, TYPE_UNKNOWN, null);
