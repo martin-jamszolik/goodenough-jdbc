@@ -24,6 +24,7 @@ thing.
 
 - A fragment containing `OR` is parenthesized when combined with other conditions, so it no longer
   changes the meaning of its neighbours.
+- A fragment ending in a `--` or `#` comment no longer swallows the conditions after it.
 - `queryProjection(..., String.class)` returned empty strings, and other simple types threw. Simple
   types now read the selected column.
 - `@Named` properties convert the same way for `SELECT *` as for generated selects, including enums,
@@ -37,7 +38,8 @@ thing.
 ### Added
 
 - `@Version` optimistic locking for `save`, `updateFields`, `delete`, `updateAll`, and `deleteAll`,
-  using Spring's `OptimisticLockingFailureException`.
+  using Spring's `OptimisticLockingFailureException`. The last two write versioned entities one by
+  one, because some drivers do not report batch counts.
 - `updateWhere`, `deleteWhere`, `deleteById`, and `executeUpdate`. The first two refuse to run without
   a `WHERE` condition.
 - `findById`, and overloads of `get`, `queryEntity`, `queryOne`, `exists`, and `count` that infer the

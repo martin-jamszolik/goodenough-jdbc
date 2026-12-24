@@ -21,6 +21,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.sql.Statement;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -136,6 +138,31 @@ class ConditionalWritesTest {
   }
 
   @Test
+  void staleBatchesAreDetectedWhenTheDriverHidesBatchCounts() {
+    Document stale = saved("draft");
+    Document current = saved("other");
+    jdbc.update("UPDATE document SET revision = 9 WHERE id = ?", stale.getIdentifier());
+    JdbcTemplate withoutCounts =
+        new JdbcTemplate(db) {
+          @Override
+          public int[] batchUpdate(String sql, List<Object[]> batchArgs) {
+            int[] counts = super.batchUpdate(sql, batchArgs);
+            Arrays.fill(counts, Statement.SUCCESS_NO_INFO);
+            return counts;
+          }
+        };
+    DocumentRepository repository = new DocumentRepository(withoutCounts);
+
+    assertThrows(
+        OptimisticLockingFailureException.class, () -> repository.updateAll(List.of(stale)));
+    assertThrows(
+        OptimisticLockingFailureException.class, () -> repository.deleteAll(List.of(stale)));
+    assertEquals(0L, stale.getRevision());
+    assertArrayEquals(new int[] {1}, repository.updateAll(List.of(current)));
+    assertEquals(1L, current.getRevision());
+  }
+
+  @Test
   void databaseManagedInitialVersionIsNotGuessed() {
     BaseRepository<DefaultedDocument> defaulted = new BaseRepository<>(jdbc) {};
     DefaultedDocument document = new DefaultedDocument();
@@ -211,6 +238,59 @@ class ConditionalWritesTest {
     assertEquals(1, documents.count(new SqlQuery()));
     assertEquals(1, documents.deleteWhere(new SqlQuery().scope("title = ?", "a")));
   }
+
+  @Test
+  void multiRowWritesRefuseClausesThatOnlySelectsSupport() {
+    saved("a");
+    Map<String, String> title = Map.of("title", "x");
+    List<SqlQuery> selectOnly =
+        List.of(
+            new SqlQuery().where("id > 0").groupBy("id"),
+            new SqlQuery().where("id > 0").having("id > 0"),
+            new SqlQuery().where("id > 0").paginate(1, 1),
+            new SqlQuery().join("INNER JOIN folder f ON f.id = folder_id").where("id > 0"));
+    for (SqlQuery query : selectOnly) {
+      assertThrows(IllegalArgumentException.class, () -> documents.deleteWhere(query), query::sql);
+      assertThrows(
+          IllegalArgumentException.class, () -> documents.updateWhere(title, query), query::sql);
+    }
+    assertEquals(1, documents.updateWhere(title, new SqlQuery().clause("WHERE id > ?", 0)));
+    assertEquals(1, documents.deleteWhere(new SqlQuery().where("id > ?", 0).limit(1)));
+  }
+
+  @Test
+  void lineCommentsCannotSwallowWhatFollows() {
+    saved("a");
+    saved("b");
+    assertEquals(
+        1,
+        documents.count(new SqlQuery().where("revision = 0 -- current").andWhere("title = 'a'")));
+    assertEquals(
+        1,
+        documents.count(
+            new SqlQuery()
+                .scope("title = 'a' -- owner")
+                .where("id = 1 OR id = 2 -- either")
+                .andWhereIn("revision", List.of(0))));
+    assertEquals(
+        List.of("b"),
+        documents
+            .queryProjection(
+                new SqlQuery()
+                    .selectColumns("title -- shown", "COUNT(*) AS n")
+                    .from("document -- all")
+                    .where("id > 0")
+                    .groupBy("title -- each")
+                    .having("COUNT(*) > 0 -- any")
+                    .orderBy("title -- last first", SqlQuery.Direction.DESC)
+                    .limit(1),
+                TitleCount.class)
+            .stream()
+            .map(TitleCount::title)
+            .toList());
+  }
+
+  record TitleCount(String title, long n) {}
 
   @Test
   void executeUpdateRunsCompleteStatements() {

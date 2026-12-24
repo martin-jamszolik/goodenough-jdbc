@@ -243,6 +243,10 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
       throw new IllegalArgumentException(
           method + " requires a WHERE condition; use executeUpdate to affect every row");
     }
+    if (query.hasSelectOnlyClauses()) {
+      throw new IllegalArgumentException(
+          method + " supports no join, grouping, or offset; use executeUpdate for custom SQL");
+    }
   }
 
   public Optional<E> get(Key key) {
@@ -375,12 +379,14 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   }
 
   /**
-   * Updates the entities as JDBC batches. Counts are returned rather than checked, except that a
-   * {@link org.viablespark.persistence.dsl.Version} mismatch always throws.
+   * Updates the entities as JDBC batches and returns the affected counts unchecked. Entities with a
+   * {@link org.viablespark.persistence.dsl.Version} are written one by one instead, because drivers
+   * may not report batch counts, and the first mismatch throws.
    */
   public int[] updateAll(List<E> entities) {
     int[] updated =
-        batchStatements(
+        writeStatements(
+            "update",
             entities,
             entity -> {
               SqlClause updateClause = WithSql.getUpdateClause(entity);
@@ -389,15 +395,15 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
                       "UPDATE %s %s", deriveEntityName(entity.getClass()), updateClause.clause()),
                   updateClause.values());
             });
-    requireCurrentVersions("update", entities, updated);
     entities.forEach(WithSql::incrementVersion);
     return updated;
   }
 
-  /** Deletes the entities as JDBC batches, checking versions like {@link #updateAll}. */
+  /** Deletes the entities as JDBC batches, or one by one if versioned, like {@link #updateAll}. */
   public int[] deleteAll(List<E> entities) {
     int[] deleted =
-        batchStatements(
+        writeStatements(
+            "delete",
             entities,
             entity -> {
               WithSql.validateKey(entity.getClass(), entity.getRefs());
@@ -408,16 +414,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
                       deriveEntityName(entity.getClass()), predicate.clause()),
                   predicate.values());
             });
-    requireCurrentVersions("delete", entities, deleted);
     return deleted;
-  }
-
-  private void requireCurrentVersions(String operation, List<E> entities, int[] affectedRows) {
-    for (int i = 0; i < affectedRows.length; i++) {
-      if (affectedRows[i] == 0) {
-        requireCurrentVersion(operation, entities.get(i));
-      }
-    }
   }
 
   private void requireCurrentVersion(String operation, E entity) {
@@ -486,18 +483,41 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     }
   }
 
+  private int[] writeStatements(
+      String operation, List<E> entities, StatementFactory<E> statementFactory) {
+    if (entities.stream().noneMatch(entity -> WithSql.isVersioned(entity.getClass()))) {
+      return batchStatements(entities, statementFactory);
+    }
+    List<BatchStatement> statements = new ArrayList<>(entities.size());
+    for (E entity : entities) {
+      statements.add(buildStatement(entity, statementFactory));
+    }
+    int[] results = new int[entities.size()];
+    for (int i = 0; i < results.length; i++) {
+      results[i] = jdbc.update(statements.get(i).sql(), statements.get(i).args());
+      if (results[i] == 0) {
+        requireCurrentVersion(operation, entities.get(i));
+      }
+    }
+    return results;
+  }
+
+  private BatchStatement buildStatement(E entity, StatementFactory<E> statementFactory) {
+    try {
+      return statementFactory.create(entity);
+    } catch (Exception ex) {
+      throw new RuntimeException("Failed to build batch statement", ex);
+    }
+  }
+
   private int[] batchStatements(List<E> entities, StatementFactory<E> statementFactory) {
     int[] results = new int[entities.size()];
     Map<String, List<IndexedArgs>> grouped = new LinkedHashMap<>();
     for (int i = 0; i < entities.size(); i++) {
-      try {
-        BatchStatement statement = statementFactory.create(entities.get(i));
-        grouped
-            .computeIfAbsent(statement.sql(), ignored -> new ArrayList<>())
-            .add(new IndexedArgs(i, statement.args()));
-      } catch (Exception ex) {
-        throw new RuntimeException("Failed to build batch statement", ex);
-      }
+      BatchStatement statement = buildStatement(entities.get(i), statementFactory);
+      grouped
+          .computeIfAbsent(statement.sql(), ignored -> new ArrayList<>())
+          .add(new IndexedArgs(i, statement.args()));
     }
 
     for (Map.Entry<String, List<IndexedArgs>> entry : grouped.entrySet()) {

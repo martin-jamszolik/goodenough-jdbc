@@ -228,7 +228,9 @@ repository.executeUpdate(
 
 The entity type comes from the subclass declaration. A repository that is itself generic must call
 `super(jdbc, entityClass)`; otherwise the class-free methods throw. `Map.of` rejects nulls, so use a
-`HashMap` to write SQL `NULL` with `updateWhere`.
+`HashMap` to write SQL `NULL` with `updateWhere`. Conditions accept no joins, grouping, or offset;
+use `WHERE EXISTS (...)` or `executeUpdate`. `orderBy`/`limit` pass through for databases that allow
+them in `UPDATE`/`DELETE`.
 
 ### Query Operations
 ```java
@@ -437,8 +439,8 @@ Prefer this explicit pattern over hidden lazy loading.
 
 - Spring JDBC is a published API dependency because its types (`JdbcTemplate`, `RowMapper`,
   `DataAccessException`) are exposed by repository contracts.
-- `insertAll`, `updateAll`, and `deleteAll` use JDBC batching. They return affected counts without
-  checking them, except that a stale `@Version` throws.
+- `insertAll`, `updateAll`, and `deleteAll` use JDBC batching and return unchecked affected counts.
+  `@Version` entities are updated and deleted one statement at a time, and a stale one throws.
 - `save`, `updateFields`, and `delete` throw unless exactly one row is affected.
 - `saveAll` executes one save per entity to preserve generated-key behavior.
 - Repository and relation helpers do not start transactions. Callers control transaction boundaries.

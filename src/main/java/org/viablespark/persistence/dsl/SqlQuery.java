@@ -364,6 +364,18 @@ public class SqlQuery {
             || bodyClauses.stream().anyMatch(clause -> startsWith(WHERE, clause.clause()));
   }
 
+  /**
+   * Whether this composed query uses clauses that {@code UPDATE} and {@code DELETE} do not support:
+   * tables or joins before {@code WHERE}, grouping, or an offset. {@code ORDER BY} and {@code
+   * LIMIT} are allowed, because some databases accept them for chunked writes.
+   */
+  public boolean hasSelectOnlyClauses() {
+    return !groupExpressions.isEmpty()
+        || !havingClauses.isEmpty()
+        || offset != null
+        || (!bodyClauses.isEmpty() && !startsWith(WHERE, bodyClauses.get(0).clause()));
+  }
+
   public boolean isRaw() {
     return mode == Mode.RAW;
   }
@@ -420,7 +432,17 @@ public class SqlQuery {
   }
 
   private static String group(String fragment, boolean combined) {
-    return combined && hasOpenDisjunction(fragment) ? "(" + fragment + ")" : fragment;
+    String closed = endLineComment(fragment);
+    return combined && hasOpenDisjunction(fragment) ? "(" + closed + ")" : closed;
+  }
+
+  /**
+   * Ends a trailing {@code --} or MySQL {@code #} comment, which would otherwise swallow the SQL
+   * rendered after it. A needless line break, after a quoted marker for example, is harmless.
+   */
+  private static String endLineComment(String fragment) {
+    String lastLine = fragment.substring(fragment.lastIndexOf('\n') + 1);
+    return lastLine.contains("--") || lastLine.contains("#") ? fragment + "\n" : fragment;
   }
 
   /**
@@ -467,7 +489,7 @@ public class SqlQuery {
     if (builder.length() > 0 && !Character.isWhitespace(builder.charAt(builder.length() - 1))) {
       builder.append(' ');
     }
-    builder.append(segment.trim());
+    builder.append(endLineComment(segment.trim()));
   }
 
   private static Object[] sanitize(Object... values) {
@@ -487,7 +509,7 @@ public class SqlQuery {
               if (column == null || column.isBlank()) {
                 throw new IllegalArgumentException("Select columns must not be blank");
               }
-              return column.trim();
+              return endLineComment(column.trim());
             })
         .collect(Collectors.joining(", "));
   }
@@ -539,7 +561,7 @@ public class SqlQuery {
 
   private record OrderBy(String expression, Direction direction) {
     private OrderBy(String expression, Direction direction) {
-      this.expression = expression.trim();
+      this.expression = endLineComment(expression.trim());
       this.direction = direction;
     }
 
