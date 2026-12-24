@@ -6,10 +6,11 @@ and every forgiveness is a bug your tests can't see.
 
 ## Three ways the simulator lies to you
 
-**Quoted aliases.** Generated selects alias primary-key columns with double
-quotes (`col as "alias"`). HSQLDB, H2, and Postgres accept this happily. MySQL
-without `ANSI_QUOTES` reads double quotes as *string literals* — your select
-list quietly becomes a constant. Green on HSQLDB, broken in production.
+**Quoted aliases.** Generated selects alias renamed columns with double quotes
+(`col as "alias"`). HSQLDB, H2, Postgres, MySQL, and MariaDB all accept this in a
+select list, even without `ANSI_QUOTES`. Anywhere else, MySQL and MariaDB without
+`ANSI_QUOTES` read double quotes as *string literals*: `WHERE "status" = ?`
+compares a constant. Green on HSQLDB, wrong in production.
 
 **Generated keys.** After an insert, the library fishes the new key out of
 whatever map the driver returns — matching by case-insensitive column name,

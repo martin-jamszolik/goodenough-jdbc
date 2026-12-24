@@ -10,7 +10,7 @@ Repo-local instructions for coding agents in `goodenough-jdbc` (4.x).
   entity reads, DTO projections, or `IN` filters — follow the routing table in `llm.md`.
 
 ## Agent Behavior
-- Prefer `BaseRepository` (`save`, `updateFields`, `delete`, `get`, `queryEntity`, `queryOne`,
+- Prefer `BaseRepository` (`save`, `updateFields`, `updateWhere`, `delete`, `findById`, `queryEntity`, `queryOne`,
   `count`), `JdbcQueries` (superclass of `BaseRepository`, usable directly for read-only/cross-table
   repositories via `queryProjection`, `queryProjectionOne`, `queryRows`, `queryRow`), `SqlQuery`
   (`fragment`, `statement`, `whereIn`), `PersistableRowMapper` (Spring `RowMapper<E>`), and

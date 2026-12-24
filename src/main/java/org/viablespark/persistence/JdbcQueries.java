@@ -21,10 +21,12 @@ import java.util.Objects;
 import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.BeanUtils;
 import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.core.SingleColumnRowMapper;
 import org.viablespark.persistence.dsl.SqlQuery;
 import org.viablespark.persistence.validation.SqlQueryValidator;
 
@@ -68,7 +70,8 @@ public class JdbcQueries {
   /**
    * Executes a complete SQL statement and maps rows to a DTO, record, or Kotlin data class via
    * Spring's {@link DataClassRowMapper}. Column aliases must match constructor parameter or bean
-   * property names.
+   * property names. Simple types such as {@code String}, {@code Long}, or an enum read the single
+   * selected column instead.
    *
    * @param query complete SQL statement built with {@link SqlQuery}
    * @param projectionType target DTO/record class
@@ -78,7 +81,7 @@ public class JdbcQueries {
   public <T> List<T> queryProjection(SqlQuery query, Class<T> projectionType) {
     requireStatement(query, "queryProjection");
     SqlQueryValidator.assertPlaceholderCount(query);
-    return queryRows(query.sql(), query.values(), DataClassRowMapper.newInstance(projectionType));
+    return queryRows(query.sql(), query.values(), projectionMapper(projectionType));
   }
 
   /**
@@ -98,8 +101,8 @@ public class JdbcQueries {
 
   /**
    * Executes a complete SQL statement expecting at most one row, mapped to a DTO, record, or Kotlin
-   * data class via {@link DataClassRowMapper}. Throws {@link IllegalStateException} if more than
-   * one row matches.
+   * data class via {@link DataClassRowMapper}, or to a simple type from its single column. Throws
+   * {@link IllegalStateException} if more than one row matches.
    *
    * @param query complete SQL statement built with {@link SqlQuery}
    * @param projectionType target DTO/record class
@@ -110,8 +113,13 @@ public class JdbcQueries {
     requireStatement(query, "queryProjectionOne");
     SqlQueryValidator.assertPlaceholderCount(query);
     return singleResult(
-        queryAtMostTwo(query.sql(), DataClassRowMapper.newInstance(projectionType), query.values()),
-        query.sql());
+        queryAtMostTwo(query.sql(), projectionMapper(projectionType), query.values()), query.sql());
+  }
+
+  private static <T> RowMapper<T> projectionMapper(Class<T> type) {
+    return BeanUtils.isSimpleProperty(type)
+        ? SingleColumnRowMapper.newInstance(type)
+        : DataClassRowMapper.newInstance(type);
   }
 
   protected <T> Optional<T> singleResult(List<T> results, String sql) {

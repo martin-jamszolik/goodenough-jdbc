@@ -24,11 +24,15 @@ import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.convert.support.DefaultConversionService;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
 import org.springframework.jdbc.core.RowMapper;
+import org.springframework.jdbc.support.JdbcUtils;
+import org.springframework.util.ClassUtils;
 import org.viablespark.persistence.dsl.Named;
 import org.viablespark.persistence.dsl.Ref;
+import org.viablespark.persistence.dsl.Skip;
 import org.viablespark.persistence.dsl.WithSql;
 
 public class PersistableRowMapper<E extends Persistable> implements RowMapper<E> {
@@ -47,7 +51,6 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
    */
   private PersistableRowMapper(Class<E> cls) {
     this.mappedType = cls;
-    this.propertyMapper = new BeanPropertyRowMapper<>(cls);
     this.namedMethods =
         WithSql.persistentGetters(cls).stream()
             .filter(method -> WithSql.getAnnotation(method, cls, Named.class).isPresent())
@@ -63,7 +66,30 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
                 method ->
                     WithSql.getPrimaryKeys(method.getReturnType()).size() == 1
                         || method.getReturnType().equals(RefValue.class))
+            .filter(method -> isMappableReference(method, cls))
             .toList();
+    this.propertyMapper = new ScalarPropertyMapper<>(cls, referenceMethods);
+  }
+
+  /** Rejects an ambiguous reference column, unless the property is skipped anyway. */
+  private static boolean isMappableReference(Method method, Class<?> cls) {
+    try {
+      WithSql.columnName(method, cls);
+      return true;
+    } catch (IllegalArgumentException ex) {
+      if (WithSql.getAnnotation(method, cls, Skip.class).isPresent()) {
+        return false;
+      }
+      throw ex;
+    }
+  }
+
+  /** Leaves references to {@link #assignForeignRefs}, even when named like their raw column. */
+  private static final class ScalarPropertyMapper<T> extends BeanPropertyRowMapper<T> {
+    ScalarPropertyMapper(Class<T> mappedClass, List<Method> referenceMethods) {
+      super(mappedClass);
+      referenceMethods.forEach(method -> suppressProperty(WithSql.propertyName(method)));
+    }
   }
 
   @SuppressWarnings("unchecked")
@@ -131,8 +157,7 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
       var customField = optionMethod.orElseThrow().value();
       int index = columnIndex(rs, customField);
       if (index > 0) {
-        var setterValue = rs.getObject(index);
-        invokeSetter(entity, m, interpolateValue(setterValue, m.getReturnType()));
+        invokeSetter(entity, m, readValue(rs, index, m.getReturnType()));
       } else {
         log.debug(
             "Result set for {} is missing column '{}' required by @Named on {}.{}",
@@ -167,6 +192,18 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
 
   protected static boolean isLongType(Class<?> parameterType) {
     return parameterType == long.class || parameterType == Long.class;
+  }
+
+  /** Falls back to the conversions Spring applies to unannotated properties. */
+  private static Object readValue(ResultSet rs, int index, Class<?> type) throws SQLException {
+    Object value = interpolateValue(rs.getObject(index), type);
+    if (value == null || ClassUtils.isAssignableValue(type, value)) {
+      return value;
+    }
+    Object typed = JdbcUtils.getResultSetValue(rs, index, type);
+    return ClassUtils.isAssignableValue(type, typed)
+        ? typed
+        : DefaultConversionService.getSharedInstance().convert(typed, type);
   }
 
   private static Object interpolateValue(Object value, Class<?> asType) {
@@ -240,7 +277,6 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
   private void assignForeignRefs(Persistable entity, ResultSet rs) throws Exception {
     for (Method m : referenceMethods) {
       Class<?> foreignType = m.getReturnType();
-      var namedOption = WithSql.getAnnotation(m, entity.getClass(), Named.class);
       var ref = WithSql.getAnnotation(m, entity.getClass(), Ref.class).orElseThrow();
 
       if (foreignType.equals(RefValue.class)) {
@@ -275,10 +311,7 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
       }
 
       var pkName = WithSql.getPrimaryKey(foreignType).orElseThrow();
-      String columnName = pkName;
-      if (namedOption.isPresent()) {
-        columnName = namedOption.get().value();
-      }
+      String columnName = WithSql.columnName(m, entity.getClass()).orElse(pkName);
       int columnIdx =
           requireColumnIndex(
               rs,

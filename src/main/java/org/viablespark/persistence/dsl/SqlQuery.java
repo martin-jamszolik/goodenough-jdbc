@@ -19,6 +19,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 public class SqlQuery {
@@ -28,6 +29,12 @@ public class SqlQuery {
     COMPOSED
   }
 
+  private static final Pattern WHERE = Pattern.compile("WHERE\\b", Pattern.CASE_INSENSITIVE);
+  private static final Pattern TRAILING_CLAUSE =
+      Pattern.compile("(GROUP\\s+BY|HAVING|ORDER\\s+BY|LIMIT)\\b", Pattern.CASE_INSENSITIVE);
+  private static final Pattern DISJUNCTION =
+      Pattern.compile("\\b(OR|XOR)\\b|\\|\\|", Pattern.CASE_INSENSITIVE);
+
   private final Mode mode;
   private final String rawSql;
   private final Object[] rawValues;
@@ -35,7 +42,10 @@ public class SqlQuery {
 
   private String selectClause;
   private final List<SqlClause> bodyClauses;
+  private final List<SqlClause> scopeClauses = new ArrayList<>();
   private final List<WhereClause> whereClauses;
+  private final List<String> groupExpressions = new ArrayList<>();
+  private final List<SqlClause> havingClauses = new ArrayList<>();
   private final List<OrderBy> orderClauses;
   private Integer limit;
   private Integer offset;
@@ -109,6 +119,29 @@ public class SqlQuery {
     return clause(joinExpression);
   }
 
+  /**
+   * Adds a mandatory predicate, such as a tenant filter, that is combined with every other
+   * condition using {@code AND}. Unlike {@link #where}, no later {@link #orWhere} can widen it.
+   */
+  public SqlQuery scope(String fragment, Object... values) {
+    ensureComposable();
+    scopeClauses.add(new SqlClause(normalize(fragment), sanitize(values)));
+    return this;
+  }
+
+  public SqlQuery groupBy(String... expressions) {
+    ensureComposable();
+    groupExpressions.add(joinColumns(expressions));
+    return this;
+  }
+
+  /** Adds a {@code HAVING} condition; repeated calls are combined using {@code AND}. */
+  public SqlQuery having(String fragment, Object... values) {
+    ensureComposable();
+    havingClauses.add(new SqlClause(normalize(fragment), sanitize(values)));
+    return this;
+  }
+
   public SqlQuery where(String fragment, Object... values) {
     ensureComposable();
     if (!whereClauses.isEmpty()) {
@@ -121,6 +154,9 @@ public class SqlQuery {
 
   public SqlQuery andWhere(String fragment, Object... values) {
     ensureComposable();
+    if (whereClauses.isEmpty() && !scopeClauses.isEmpty()) {
+      return where(fragment, values);
+    }
     if (whereClauses.isEmpty()) {
       throw new IllegalStateException("andWhere requires at least one preceding where condition");
     }
@@ -128,6 +164,11 @@ public class SqlQuery {
     return this;
   }
 
+  /**
+   * Appends an {@code OR} condition. As in SQL, {@code AND} binds tighter, so this is an
+   * alternative to all preceding {@code where} conditions; use {@link #scope} for filters that must
+   * always hold.
+   */
   public SqlQuery orWhere(String fragment, Object... values) {
     ensureComposable();
     if (whereClauses.isEmpty()) {
@@ -157,6 +198,9 @@ public class SqlQuery {
    */
   public SqlQuery andWhereIn(String column, Collection<?> values) {
     ensureComposable();
+    if (whereClauses.isEmpty() && !scopeClauses.isEmpty()) {
+      return whereIn(column, values);
+    }
     if (whereClauses.isEmpty()) {
       throw new IllegalStateException("andWhereIn requires at least one preceding where condition");
     }
@@ -252,8 +296,15 @@ public class SqlQuery {
     for (SqlClause clause : bodyClauses) {
       appendSegment(sqlBuilder, clause.clause());
     }
-    if (!whereClauses.isEmpty()) {
+    if (isComposedFilter()) {
+      requireNoTrailingClause();
       appendSegment(sqlBuilder, buildWhereClause());
+    }
+    if (!groupExpressions.isEmpty()) {
+      appendSegment(sqlBuilder, "GROUP BY " + String.join(", ", groupExpressions));
+    }
+    if (!havingClauses.isEmpty()) {
+      appendSegment(sqlBuilder, "HAVING " + joinConjunction(havingClauses));
     }
     if (!orderClauses.isEmpty()) {
       String order = orderClauses.stream().map(OrderBy::render).collect(Collectors.joining(", "));
@@ -270,17 +321,23 @@ public class SqlQuery {
 
   public Object[] values() {
     if (mode == Mode.RAW) {
-      return rawValues.clone();
+      return enumsToNames(rawValues);
     }
 
     List<Object> values = new ArrayList<>();
     for (SqlClause clause : bodyClauses) {
       Collections.addAll(values, clause.values());
     }
+    for (SqlClause clause : scopeClauses) {
+      Collections.addAll(values, clause.values());
+    }
     for (WhereClause clause : whereClauses) {
       Collections.addAll(values, clause.values());
     }
-    return values.toArray();
+    for (SqlClause clause : havingClauses) {
+      Collections.addAll(values, clause.values());
+    }
+    return enumsToNames(values.toArray());
   }
 
   public String getPrimaryKeyName() {
@@ -299,6 +356,14 @@ public class SqlQuery {
     return kind == Kind.STATEMENT || kind == Kind.RAW;
   }
 
+  /** Whether this query restricts rows with a {@code WHERE} clause. */
+  public boolean isFiltered() {
+    return mode == Mode.RAW
+        ? startsWith(WHERE, rawSql)
+        : isComposedFilter()
+            || bodyClauses.stream().anyMatch(clause -> startsWith(WHERE, clause.clause()));
+  }
+
   public boolean isRaw() {
     return mode == Mode.RAW;
   }
@@ -309,17 +374,90 @@ public class SqlQuery {
     }
   }
 
-  private String buildWhereClause() {
-    StringBuilder builder = new StringBuilder("WHERE ");
-    boolean first = true;
-    for (WhereClause clause : whereClauses) {
-      if (!first) {
-        builder.append(' ');
+  private boolean isComposedFilter() {
+    return !scopeClauses.isEmpty() || !whereClauses.isEmpty();
+  }
+
+  private void requireNoTrailingClause() {
+    for (SqlClause clause : bodyClauses) {
+      if (startsWith(TRAILING_CLAUSE, clause.clause())) {
+        throw new IllegalStateException(
+            "clause(\""
+                + clause.clause()
+                + "\") would be rendered before WHERE; use groupBy, having, orderBy, or limit");
       }
-      builder.append(clause.render(first));
-      first = false;
     }
-    return builder.toString();
+  }
+
+  private String buildWhereClause() {
+    StringBuilder conditions = new StringBuilder();
+    for (WhereClause clause : whereClauses) {
+      if (conditions.length() == 0) {
+        conditions.append(group(clause.fragment(), whereClauses.size() > 1));
+      } else {
+        conditions
+            .append(' ')
+            .append(clause.connective())
+            .append(' ')
+            .append(group(clause.fragment(), true));
+      }
+    }
+    if (scopeClauses.isEmpty()) {
+      return "WHERE " + conditions;
+    }
+    if (whereClauses.isEmpty()) {
+      return "WHERE " + joinConjunction(scopeClauses);
+    }
+    List<SqlClause> all = new ArrayList<>(scopeClauses);
+    all.add(new SqlClause(conditions.toString(), new Object[0]));
+    return "WHERE " + joinConjunction(all);
+  }
+
+  private static String joinConjunction(List<SqlClause> clauses) {
+    return clauses.stream()
+        .map(clause -> group(clause.clause(), clauses.size() > 1))
+        .collect(Collectors.joining(" AND "));
+  }
+
+  private static String group(String fragment, boolean combined) {
+    return combined && hasOpenDisjunction(fragment) ? "(" + fragment + ")" : fragment;
+  }
+
+  /**
+   * Whether an {@code OR} sits outside parentheses and quotes. Text this scan cannot read reliably
+   * counts as open, because redundant parentheses are harmless and missing ones are not.
+   */
+  private static boolean hasOpenDisjunction(String fragment) {
+    if (!DISJUNCTION.matcher(fragment).find()) {
+      return false;
+    }
+    StringBuilder open = new StringBuilder();
+    int depth = 0;
+    char quote = 0;
+    for (char current : fragment.toCharArray()) {
+      if (quote != 0) {
+        quote = current == quote ? 0 : quote;
+      } else if (current == '\'' || current == '"' || current == '`') {
+        quote = current;
+      } else if (current == '(') {
+        depth++;
+      } else if (current == ')') {
+        depth--;
+        open.append(' ');
+      } else if (depth == 0) {
+        open.append(current);
+      }
+    }
+    boolean unreliable = quote != 0 || depth != 0 || fragment.indexOf('\\') >= 0;
+    return unreliable || DISJUNCTION.matcher(open).find();
+  }
+
+  private static boolean startsWith(Pattern pattern, String sql) {
+    return pattern.matcher(sql.stripLeading()).lookingAt();
+  }
+
+  private static Object[] enumsToNames(Object[] values) {
+    return Arrays.stream(values).map(WithSql::enumToName).toArray();
   }
 
   private static void appendSegment(StringBuilder builder, String segment) {
@@ -385,34 +523,17 @@ public class SqlQuery {
     RAW
   }
 
-  private record WhereClause(String connective, String fragment, Object[] values, boolean raw) {
-    private WhereClause(String connective, String fragment, Object[] values, boolean raw) {
-      this.connective = connective;
-      this.fragment = fragment;
-      this.values = values != null ? values : new Object[0];
-      this.raw = raw;
-    }
-
+  private record WhereClause(String connective, String fragment, Object[] values) {
     static WhereClause initial(String fragment, Object[] values) {
-      return new WhereClause(null, fragment, values, false);
+      return new WhereClause(null, fragment, values);
     }
 
     static WhereClause and(String fragment, Object[] values) {
-      return new WhereClause("AND", fragment, values, false);
+      return new WhereClause("AND", fragment, values);
     }
 
     static WhereClause or(String fragment, Object[] values) {
-      return new WhereClause("OR", fragment, values, false);
-    }
-
-    String render(boolean first) {
-      if (raw) {
-        return fragment;
-      }
-      if (first || connective == null || connective.isBlank()) {
-        return fragment;
-      }
-      return connective + " " + fragment;
+      return new WhereClause("OR", fragment, values);
     }
   }
 

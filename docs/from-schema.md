@@ -99,7 +99,7 @@ public class Member extends Model {
     @Named("display_name")
     private String displayName;               // non-conventional name: annotate
 
-    @Ref
+    @Ref                                      // add @Named("fk") if the names differ
     private Team team;                        // team_id -> team.team_id, single-column FK.
                                               // Stores the key only. Null member writes SQL NULL.
 
@@ -124,7 +124,8 @@ A few transcription rules that save real debugging sessions:
   implement `Persistable` directly and work with `Key`. (Full rules in
   `type-mapping.md` — including why Java enums never go straight through.)
 - **Single-column FK → `@Ref`.** Composite FK → separate mapped columns, no
-  `@Ref`. Collections are never mapped — note now which follow-up query or
+  `@Ref`. If the target's key column is not also the FK's name, say so:
+  `@Ref @Named("customer_id")`. With `id` keys on both sides this is mandatory. Collections are never mapped — note now which follow-up query or
   `RelationLoader` call each one needs, so it doesn't become a forgotten TODO.
 - **Views and PK-less tables are read models.** You can read them with
   `queryEntity` just fine, but without a key there is nothing to update or

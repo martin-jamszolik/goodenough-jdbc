@@ -1,0 +1,49 @@
+# Changelog
+
+## 4.1.0
+
+Goal: no mapping or query that the library accepts may silently read, write, or validate the wrong
+thing.
+
+### May need action when upgrading
+
+- **Ambiguous `@Ref` is rejected.** A bare `@Ref` maps to the referenced entity's key column. If that
+  is also the entity's own primary key, as with `id` on both tables, the foreign key used to overwrite
+  the row's identity. Name the column with `@Ref @Named("customer_id")` or `@Ref("customer_id")`.
+- **`SchemaValidator` checks the table your SQL reaches.** It looked in every schema or database the
+  user could see, so a column missing here could be satisfied by a same-named table elsewhere.
+  Expect newly reported drift. It also reports two properties writing one column. Views and
+  property-level `@PrimaryKey` no longer fail.
+- **`save()` throws `IllegalStateException` directly** when no row was updated, like `updateFields()`
+  and `delete()`. It was wrapped in a plain `RuntimeException`.
+- **Enums are bound by `name()`** instead of being passed to the driver unconverted.
+- **Keys of entities without `@PrimaryKey` must be plain or quoted column names.** They reach SQL
+  text and could come from deserialized JSON.
+
+### Fixed
+
+- A fragment containing `OR` is parenthesized when combined with other conditions, so it no longer
+  changes the meaning of its neighbours.
+- `queryProjection(..., String.class)` returned empty strings, and other simple types threw. Simple
+  types now read the selected column.
+- `@Named` properties convert the same way for `SELECT *` as for generated selects, including enums,
+  `Double`, `Short`, `BigDecimal`, and `Instant`.
+- A reference property may have the same name as its column.
+- `save()` fills a null mapped key property from the generated key, and updates no longer try to set
+  an unset key property to `NULL`.
+- Backslashes in string literals, such as `ESCAPE '\'`, no longer cause a false placeholder mismatch.
+- A grouping or ordering `clause(...)` that would render before `WHERE` fails with the method to use.
+
+### Added
+
+- `@Version` optimistic locking for `save`, `updateFields`, `delete`, `updateAll`, and `deleteAll`,
+  using Spring's `OptimisticLockingFailureException`.
+- `updateWhere`, `deleteWhere`, `deleteById`, and `executeUpdate`. The first two refuse to run without
+  a `WHERE` condition.
+- `findById`, and overloads of `get`, `queryEntity`, `queryOne`, `exists`, and `count` that infer the
+  entity class from the repository.
+- `SqlQuery.scope` for filters that no `orWhere` can widen, plus `groupBy` and `having`.
+
+### Build
+
+- CI runs the tests on Java 25, not only the build, and also against Spring Framework 7.

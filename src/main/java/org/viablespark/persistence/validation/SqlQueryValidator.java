@@ -16,9 +16,9 @@ public final class SqlQueryValidator {
   public static void assertPlaceholderCount(SqlQuery query) {
     Objects.requireNonNull(query, "SqlQuery must not be null");
     String sql = query.sql();
-    int placeholderCount = countPlaceholders(sql);
     int valueCount = query.values().length;
-    if (placeholderCount != valueCount) {
+    int placeholderCount = countPlaceholders(sql, false);
+    if (placeholderCount != valueCount && countPlaceholders(sql, true) != valueCount) {
       throw new IllegalArgumentException(
           String.format(
               "Placeholder mismatch for SQL [%s]: expected %d values but found %d",
@@ -27,6 +27,14 @@ public final class SqlQueryValidator {
   }
 
   static int countPlaceholders(String sql) {
+    return countPlaceholders(sql, false);
+  }
+
+  /**
+   * MySQL-style literals treat a backslash as an escape and standard SQL literals do not. The
+   * dialect is unknown here, so callers accept a query that is consistent under either reading.
+   */
+  private static int countPlaceholders(String sql, boolean backslashEscapes) {
     if (sql == null || sql.isEmpty()) {
       return 0;
     }
@@ -34,7 +42,7 @@ public final class SqlQueryValidator {
     for (int i = 0; i < sql.length(); i++) {
       char current = sql.charAt(i);
       if (current == '\'' || current == '"') {
-        i = skipQuoted(sql, i, current);
+        i = skipQuoted(sql, i, current, backslashEscapes);
       } else if (current == '-' && hasNext(sql, i, '-')) {
         int newline = sql.indexOf('\n', i + 2);
         if (newline < 0) {
@@ -63,9 +71,9 @@ public final class SqlQueryValidator {
     return count;
   }
 
-  private static int skipQuoted(String sql, int start, char quote) {
+  private static int skipQuoted(String sql, int start, char quote, boolean backslashEscapes) {
     for (int i = start + 1; i < sql.length(); i++) {
-      if (sql.charAt(i) == '\\' && i + 1 < sql.length()) {
+      if (backslashEscapes && sql.charAt(i) == '\\' && i + 1 < sql.length()) {
         i++;
       } else if (sql.charAt(i) == quote) {
         if (hasNext(sql, i, quote)) {

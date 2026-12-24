@@ -36,11 +36,14 @@ jobs:
       uses: gradle/actions/setup-gradle@v4
 
     - name: Execute build and publication checks
-      run: ./gradlew publicationCheck
+      run: ./gradlew publicationCheck -PtestJavaVersion=${{ matrix.java-version }}
+
+    - name: Test binary compatibility with Spring Framework 7
+      run: ./gradlew test -PtestJavaVersion=${{ matrix.java-version }} -PtestSpringVersion=7.0.1
 
     - name: Run Test Coverage
       if: matrix.java-version == '17'
-      run: ./gradlew jacocoTestReport
+      run: ./gradlew test jacocoTestReport
 
     - name: Generate JaCoCo badges
       if: matrix.java-version == '17'

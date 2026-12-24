@@ -22,6 +22,10 @@ plugins {
     id("com.diffplug.spotless") version "6.25.0"
 }
 
+// Overridable so CI can run the suite against other supported runtimes, for example
+// ./gradlew test -PtestJavaVersion=25 -PtestSpringVersion=7.0.1
+val testJavaVersion = providers.gradleProperty("testJavaVersion").getOrElse("17").toInt()
+val testSpringVersion = providers.gradleProperty("testSpringVersion")
 val springFrameworkVersion = "6.2.12"
 val slf4jVersion = "2.0.17"
 val junitVersion = "5.10.3"
@@ -112,6 +116,19 @@ tasks.named("check") {
 
 tasks.getByName<Test>("test") {
     useJUnitPlatform()
+    javaLauncher.set(
+        javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(testJavaVersion)) }
+    )
+}
+
+// Only the test runtime moves: classes stay compiled against the Spring 6 baseline, which proves
+// binary compatibility rather than source compatibility.
+if (testSpringVersion.isPresent) {
+    configurations.named("testRuntimeClasspath") {
+        resolutionStrategy.eachDependency {
+            if (requested.group == "org.springframework") useVersion(testSpringVersion.get())
+        }
+    }
 }
 
 // Live-database integration tests: consumer-style repositories (e.g. demo) proven

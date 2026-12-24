@@ -13,18 +13,24 @@
 
 package org.viablespark.persistence;
 
+import java.lang.reflect.Modifier;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.core.GenericTypeResolver;
 import org.springframework.dao.DataAccessException;
+import org.springframework.dao.OptimisticLockingFailureException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
@@ -38,9 +44,34 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
 
   private static final Logger log = LoggerFactory.getLogger(BaseRepository.class);
 
-  @SuppressWarnings("exports")
+  private final Class<E> entityType;
+
+  /** Resolves the entity type from the subclass declaration, for example {@code {}} or a DAO. */
+  @SuppressWarnings({"exports", "unchecked"})
   public BaseRepository(JdbcTemplate db) {
     super(db);
+    Class<?> declared = GenericTypeResolver.resolveTypeArgument(getClass(), BaseRepository.class);
+    this.entityType =
+        declared == null || Modifier.isAbstract(declared.getModifiers())
+            ? null
+            : (Class<E>) declared;
+  }
+
+  /** Names the entity type explicitly, for repositories that are generic themselves. */
+  @SuppressWarnings("exports")
+  public BaseRepository(JdbcTemplate db, Class<E> entityType) {
+    super(db);
+    this.entityType = Objects.requireNonNull(entityType, "Entity type must not be null");
+  }
+
+  private Class<E> entityType() {
+    if (entityType == null) {
+      throw new IllegalStateException(
+          getClass().getName()
+              + " does not declare a concrete entity type; pass it to the BaseRepository"
+              + " constructor or use the method that accepts a Class");
+    }
+    return entityType;
   }
 
   public Optional<Key> save(E entity) {
@@ -50,8 +81,8 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
       } else {
         return updateEntity(entity);
       }
-    } catch (IllegalArgumentException e) {
-      log.error("Invalid mapping for entity {}", describeEntity(entity), e);
+    } catch (IllegalArgumentException | IllegalStateException e) {
+      log.error("Rejected save of entity {}", describeEntity(entity), e);
       throw e;
     } catch (DataAccessException e) {
       log.error("Failed to save entity {}", describeEntity(entity), e);
@@ -73,7 +104,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
           "Executing insert for {} with SQL [{}] and values {}",
           entity.getClass().getSimpleName(),
           sql,
-          java.util.Arrays.toString(insertClause.values()));
+          Arrays.toString(insertClause.values()));
     }
     List<String> primaryKeys = WithSql.getPrimaryKeys(entity.getClass());
     Key assignedKey = WithSql.getEntityKey(entity);
@@ -89,6 +120,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     if (insertedKey.count() > 0) {
       entity.setRefs(insertedKey);
     }
+    WithSql.applyInsertedState(entity, insertedKey);
 
     return optionalIdentity(entity);
   }
@@ -119,17 +151,18 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
           "Executing update for {} with SQL [{}] and values {}",
           entity.getClass().getSimpleName(),
           sql,
-          java.util.Arrays.toString(updateClause.values()));
+          Arrays.toString(updateClause.values()));
     }
     int updated = jdbc.update(sql, updateClause.values());
     requireSingleAffectedRow("update", entity, updated);
+    WithSql.incrementVersion(entity);
 
     return Optional.ofNullable(entity.getRefs());
   }
 
   public void delete(E entity) {
     WithSql.validateKey(entity.getClass(), entity.getRefs());
-    SqlClause predicate = keyPredicate(entity.getRefs());
+    SqlClause predicate = deletePredicate(entity);
     String sql =
         String.format(
             "DELETE FROM %s WHERE %s", deriveEntityName(entity.getClass()), predicate.clause());
@@ -138,6 +171,82 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     }
     int deleted = jdbc.update(sql, predicate.values());
     requireSingleAffectedRow("delete", entity, deleted);
+  }
+
+  /** Fetches by single-column primary key; use {@link #get(Key)} for composite keys. */
+  public Optional<E> findById(Object id) {
+    return get(singleKey(id));
+  }
+
+  /**
+   * Deletes by single-column primary key and reports whether a row existed. This is unconditional:
+   * use {@link #delete} when a {@link org.viablespark.persistence.dsl.Version} must be checked.
+   */
+  public boolean deleteById(Object id) {
+    SqlClause predicate = keyPredicate(singleKey(id));
+    String sql =
+        String.format(
+            "DELETE FROM %s WHERE %s", deriveEntityName(entityType()), predicate.clause());
+    return jdbc.update(sql, predicate.values()) > 0;
+  }
+
+  private Key singleKey(Object id) {
+    Objects.requireNonNull(id, "Identifier must not be null");
+    List<String> primaryKeys = WithSql.getPrimaryKeys(entityType());
+    if (primaryKeys.size() != 1) {
+      throw new IllegalArgumentException(
+          entityType().getName() + " needs one @PrimaryKey column but declares " + primaryKeys);
+    }
+    return Key.of(primaryKeys.get(0), id);
+  }
+
+  /**
+   * Updates every row matching a {@code WHERE} fragment and returns the affected count. Values are
+   * keyed by Java property name; references and enums are converted, and a mapped {@link
+   * org.viablespark.persistence.dsl.Version} is incremented. An unfiltered query is rejected.
+   */
+  public int updateWhere(Map<String, ?> values, SqlQuery where) {
+    requireFilter(where, "updateWhere");
+    SqlClause set = WithSql.getSetClause(entityType(), values);
+    String sql =
+        String.format("UPDATE %s %s %s", deriveEntityName(entityType()), set.clause(), where.sql());
+    Object[] arguments =
+        Stream.concat(Arrays.stream(set.values()), Arrays.stream(where.values())).toArray();
+    return jdbc.update(sql, arguments);
+  }
+
+  /**
+   * Deletes every row matching a {@code WHERE} fragment and returns the affected count. An
+   * unfiltered query is rejected.
+   */
+  public int deleteWhere(SqlQuery where) {
+    requireFilter(where, "deleteWhere");
+    return jdbc.update(
+        String.format("DELETE FROM %s %s", deriveEntityName(entityType()), where.sql()),
+        where.values());
+  }
+
+  /**
+   * Executes a complete {@code INSERT}, {@code UPDATE}, or {@code DELETE} statement, such as an
+   * upsert, and returns the affected count. The SQL runs exactly as written.
+   */
+  public int executeUpdate(SqlQuery statement) {
+    requireStatement(statement, "executeUpdate");
+    SqlQueryValidator.assertPlaceholderCount(statement);
+    return jdbc.update(statement.sql(), statement.values());
+  }
+
+  private void requireFilter(SqlQuery query, String method) {
+    requireFragment(query, method);
+    SqlQueryValidator.assertPlaceholderCount(query);
+    if (!query.isFiltered()) {
+      throw new IllegalArgumentException(
+          method + " requires a WHERE condition; use executeUpdate to affect every row");
+    }
+  }
+
+  public Optional<E> get(Key key) {
+    return get(key, entityType());
   }
 
   public Optional<E> get(Key key, Class<E> cls) {
@@ -170,6 +279,10 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
             });
   }
 
+  public List<E> queryEntity(SqlQuery query) {
+    return queryEntity(query, entityType());
+  }
+
   public List<E> queryEntity(SqlQuery query, Class<E> cls) {
     requireFragment(query, "queryEntity");
     List<String> primaryKeyNames = primaryKeyNames(cls, query);
@@ -183,7 +296,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
           "Executing queryEntity for {} with SQL [{}] and values {}",
           cls.getSimpleName(),
           sql,
-          java.util.Arrays.toString(query.values()));
+          Arrays.toString(query.values()));
     }
     try {
       return queryRows(sql, query.values(), PersistableRowMapper.of(cls));
@@ -192,7 +305,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
           "Failed to execute queryEntity for {} with SQL [{}] and values {}",
           cls.getName(),
           sql,
-          java.util.Arrays.toString(query.values()),
+          Arrays.toString(query.values()),
           ex);
       throw ex;
     }
@@ -205,9 +318,13 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
       log.debug(
           "Executing custom query with SQL [{}] and values {}",
           query.sql(),
-          java.util.Arrays.toString(query.values()));
+          Arrays.toString(query.values()));
     }
     return queryRows(query.sql(), query.values(), mapper);
+  }
+
+  public Optional<E> queryOne(SqlQuery query) {
+    return queryOne(query, entityType());
   }
 
   public Optional<E> queryOne(SqlQuery query, Class<E> cls) {
@@ -221,8 +338,16 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     return singleResult(queryAtMostTwo(sql, PersistableRowMapper.of(cls), query.values()), sql);
   }
 
+  public boolean exists(Key key) {
+    return exists(key, entityType());
+  }
+
   public boolean exists(Key key, Class<E> cls) {
     return get(key, cls).isPresent();
+  }
+
+  public long count(SqlQuery query) {
+    return count(query, entityType());
   }
 
   public long count(SqlQuery query, Class<E> cls) {
@@ -234,41 +359,74 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   }
 
   public int[] insertAll(List<E> entities) {
-    return batchStatements(
-        entities,
-        entity -> {
-          SqlClause insertClause = WithSql.getInsertClause(entity);
-          return new BatchStatement(
-              String.format(
-                  "INSERT INTO %s %s", deriveEntityName(entity.getClass()), insertClause.clause()),
-              insertClause.values());
-        });
+    int[] inserted =
+        batchStatements(
+            entities,
+            entity -> {
+              SqlClause insertClause = WithSql.getInsertClause(entity);
+              return new BatchStatement(
+                  String.format(
+                      "INSERT INTO %s %s",
+                      deriveEntityName(entity.getClass()), insertClause.clause()),
+                  insertClause.values());
+            });
+    entities.forEach(entity -> WithSql.applyInsertedState(entity, Key.None));
+    return inserted;
   }
 
+  /**
+   * Updates the entities as JDBC batches. Counts are returned rather than checked, except that a
+   * {@link org.viablespark.persistence.dsl.Version} mismatch always throws.
+   */
   public int[] updateAll(List<E> entities) {
-    return batchStatements(
-        entities,
-        entity -> {
-          SqlClause updateClause = WithSql.getUpdateClause(entity);
-          return new BatchStatement(
-              String.format(
-                  "UPDATE %s %s", deriveEntityName(entity.getClass()), updateClause.clause()),
-              updateClause.values());
-        });
+    int[] updated =
+        batchStatements(
+            entities,
+            entity -> {
+              SqlClause updateClause = WithSql.getUpdateClause(entity);
+              return new BatchStatement(
+                  String.format(
+                      "UPDATE %s %s", deriveEntityName(entity.getClass()), updateClause.clause()),
+                  updateClause.values());
+            });
+    requireCurrentVersions("update", entities, updated);
+    entities.forEach(WithSql::incrementVersion);
+    return updated;
   }
 
+  /** Deletes the entities as JDBC batches, checking versions like {@link #updateAll}. */
   public int[] deleteAll(List<E> entities) {
-    return batchStatements(
-        entities,
-        entity -> {
-          WithSql.validateKey(entity.getClass(), entity.getRefs());
-          SqlClause predicate = keyPredicate(entity.getRefs());
-          return new BatchStatement(
-              String.format(
-                  "DELETE FROM %s WHERE %s",
-                  deriveEntityName(entity.getClass()), predicate.clause()),
-              predicate.values());
-        });
+    int[] deleted =
+        batchStatements(
+            entities,
+            entity -> {
+              WithSql.validateKey(entity.getClass(), entity.getRefs());
+              SqlClause predicate = deletePredicate(entity);
+              return new BatchStatement(
+                  String.format(
+                      "DELETE FROM %s WHERE %s",
+                      deriveEntityName(entity.getClass()), predicate.clause()),
+                  predicate.values());
+            });
+    requireCurrentVersions("delete", entities, deleted);
+    return deleted;
+  }
+
+  private void requireCurrentVersions(String operation, List<E> entities, int[] affectedRows) {
+    for (int i = 0; i < affectedRows.length; i++) {
+      if (affectedRows[i] == 0) {
+        requireCurrentVersion(operation, entities.get(i));
+      }
+    }
+  }
+
+  private void requireCurrentVersion(String operation, E entity) {
+    if (WithSql.isVersioned(entity.getClass())) {
+      throw new OptimisticLockingFailureException(
+          String.format(
+              "Cannot %s %s: version %d is stale or the row no longer exists",
+              operation, describeEntity(entity), WithSql.requireVersion(entity)));
+    }
   }
 
   public List<Optional<Key>> saveAll(List<E> entities) {
@@ -398,6 +556,19 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     return key.parts().stream().map(Pair::getKey).toList();
   }
 
+  private SqlClause deletePredicate(E entity) {
+    SqlClause key = keyPredicate(entity.getRefs());
+    return WithSql.versionColumn(entity.getClass())
+        .map(
+            column ->
+                new SqlClause(
+                    key.clause() + " AND " + column + " = ?",
+                    Stream.concat(
+                            Arrays.stream(key.values()), Stream.of(WithSql.requireVersion(entity)))
+                        .toArray()))
+        .orElse(key);
+  }
+
   private SqlClause keyPredicate(Key key) {
     if (key == null || key.count() == 0) {
       throw new IllegalArgumentException("A repository key must contain at least one column");
@@ -411,6 +582,9 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   }
 
   private void requireSingleAffectedRow(String operation, E entity, int affectedRows) {
+    if (affectedRows == 0) {
+      requireCurrentVersion(operation, entity);
+    }
     if (affectedRows != 1) {
       throw new IllegalStateException(
           String.format(
