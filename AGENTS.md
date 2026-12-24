@@ -27,8 +27,8 @@ Repo-local instructions for coding agents in `goodenough-jdbc` (4.x).
 - Preserve the schema-first design.
 - Do not hide transactions, migrations, or relation loading behind new layers unless explicitly asked.
 - When changing persistence code, verify the entity mapping rules in `llm.md` first.
-- Run `./gradlew check` (using Java 21 for Gradle 8) to verify compilation, Spotless, Checkstyle,
-  tests, and the 95% JaCoCo line-coverage gate.
+- Run `./gradlew check` (Gradle 9.8.1 runs on Java 17–25; bytecode targets Java 17) to verify compilation,
+  Spotless, Checkstyle, tests, and the 95% JaCoCo line-coverage gate.
 
 ## Fast Recall
 If a task mentions:
