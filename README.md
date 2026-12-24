@@ -205,7 +205,7 @@ List<Proposal> rawResults = repository.query(
     new ProposalMapper()
 );
 
-// Read DTO/record projections directly
+// Read DTO projections (or Kotlin data classes) directly
 List<ContractorSummary> summaries = repository.queryProjection(
     new SqlQuery()
         .selectColumns("sc_key as id", "sc_name as name")
@@ -312,7 +312,18 @@ work in your transaction manager when atomicity is required.
 For read models, DTOs, and API-facing shapes, prefer projections over entity overloading:
 
 ```java
-record ContractorSummary(Long id, String name) {}
+public final class ContractorSummary {
+    private final Long id;
+    private final String name;
+
+    public ContractorSummary(Long id, String name) {
+        this.id = id;
+        this.name = name;
+    }
+
+    public Long getId() { return id; }
+    public String getName() { return name; }
+}
 
 Optional<ContractorSummary> contractor = contractorRepository.queryProjectionOne(
     SqlQuery.statement(

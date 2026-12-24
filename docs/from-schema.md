@@ -171,11 +171,12 @@ Then write the round-trip test per entity: `save` → `get` → `update` →
 `delete`, plus the edges that actually break in practice (null `@Ref` writes
 `NULL`? composite key survives the trip? `queryOne` throws on two rows?). Run
 those against the real engine where you can (see `real-databases.md` for why
-HSQLDB alone is a simulator). In this repo that home is
-`src/integrationTest` — run it with `./gradlew integrationTest`. It is wired
-exactly like this guide prescribes: env-gated (`DEMO_JDBC_*`, aborts loudly
-otherwise), excluded from `check` and from the unit coverage gate, and its first
-test is the validator itself, pointed at the live schema.
+HSQLDB alone is a simulator). On `main` (Java 17+), that home is
+`src/integrationTest` (`./gradlew integrationTest`), env-gated (`DEMO_JDBC_*`,
+aborts loudly otherwise), excluded from `check` and from the unit coverage gate,
+with the validator pointed at the live schema as its first test. On this
+`1.x-java-11` branch, mirror that same pattern in your own test suite against
+your target database engine.
 
 When the validator is green and the round-trips pass, you are done — not
 "probably done," done. The mapping is no longer a belief you hold; it is a

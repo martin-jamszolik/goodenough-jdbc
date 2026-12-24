@@ -1,9 +1,9 @@
-# goodenough-jdbc (4.x) — LLM Agent Instructions
+# goodenough-jdbc (1.8.x / Java 11, 4.x API parity) — LLM Agent Instructions
 
 ## Overview
 Lightweight schema-first JDBC library built **on top of** `spring-jdbc` (Java 11 / Spring Framework 5.3 on `1.x-java-11`, full API parity with `4.x`).
 It maps annotated entities to existing tables and provides repository CRUD, partial writes (`@Write`,
-`updateFields`), a positional query DSL (`SqlQuery` including `whereIn`), DTO/record projections,
+`updateFields`), a positional query DSL (`SqlQuery` including `whereIn`), DTO projections,
 Spring `RowMapper<T>` integration over real `ResultSet`s, explicit relation loaders, and
 `SchemaValidator`.
 
@@ -19,7 +19,7 @@ because `protected final JdbcTemplate jdbc` is in scope. Follow this routing tab
 | Single-table read by PK | `repository.get(Key.of(...), Entity.class)` | `jdbc.queryForObject(...)` |
 | Single-table filtered read / count | `queryEntity(SqlQuery.fragment(...), ...)`, `queryOne(...)`, `count(...)` | `jdbc.query(...)` |
 | Dynamic `IN (...)` filter | `new SqlQuery().whereIn("col", ids)` / `andWhereIn` / `orWhereIn` | Hand-built `"?,?,?"` strings |
-| DTO / record / Kotlin `data class` read (including JOINs) | `queryProjection(SqlQuery.statement(...), Dto.class)` / `queryProjectionOne(...)` | `jdbc.query(sql, (rs, i) -> new Dto(...))` |
+| DTO / Kotlin `data class` read (including JOINs) | `queryProjection(SqlQuery.statement(...), Dto.class)` / `queryProjectionOne(...)` | `jdbc.query(sql, (rs, i) -> new Dto(...))` |
 | Custom multi-table `ResultSet` mapping | `query(SqlQuery.statement(...), rowMapper)` / `queryRows(...)` / `queryRow(...)` | `jdbc.query(sql, rowMapper)` |
 | Read-only / cross-table / reporting repository (no primary entity) | Extend or inject `JdbcQueries` (`queryProjection`, `queryRows`, `queryRow`) | Dummy `BaseRepository<FakeEntity>` or raw `JdbcTemplate` |
 | Mapping an entity inside `computeIfAbsent` / Java `Function` | `PersistableRowMapper.of(E.class).mapRowUnchecked(rs, rowNum)` | `SqlRowSet` or `try/catch` boilerplate |
@@ -59,8 +59,8 @@ List<OrderSummary> rows = orderRepository.queryProjection(
     OrderSummary.class);
 ```
 
-### Common 3.x → 4.0 confusions
-- `PersistableMapper<T>` and `SqlRowSet` wrapping were **removed in 4.0**. Use Spring's standard
+### Common 1.7.x → 1.8.0 (4.x parity) confusions
+- `PersistableMapper<T>` and `SqlRowSet` wrapping were **removed in 1.8.0** (matching `4.0` on `main`). Use Spring's standard
   `org.springframework.jdbc.core.RowMapper<T>` directly over `java.sql.ResultSet` (including
   `rs.getObject("col", LocalDate.class)`, `LocalDateTime.class`, `UUID.class`, etc.).
 - `SqlQuery.raw(...)` is **legacy** — never emit it in new code. Use `SqlQuery.fragment(...)` for
@@ -256,11 +256,23 @@ Custom-row and projection operations (`query`, `queryRows`, `queryRow`, `queryPr
 
 ## Projection Reads
 
-Projection helpers use Spring's `DataClassRowMapper`, so aliases must match constructor parameter
-names or bean property names.
+Projection helpers use Spring 5.3's `DataClassRowMapper`, so aliases must match constructor
+parameter names or bean property names. (On Java 11, use a constructor-based class or Kotlin
+`data class`; Java `record`s require Java 16+.)
 
 ```java
-record MySummary(Long id, String name) {}
+public final class MySummary {
+    private final Long id;
+    private final String name;
+
+    public MySummary(Long id, String name) {
+        this.id = id;
+        this.name = name;
+    }
+
+    public Long getId() { return id; }
+    public String getName() { return name; }
+}
 
 Optional<MySummary> summary = repository.queryProjectionOne(
     SqlQuery.statement(
@@ -495,24 +507,20 @@ See [partial writes](docs/partial-writes.md) for semantics and verification.
 ## JSON / REST API Boundary Convention
 
 Default behavior is intentionally untouched and has **no** runtime JSON library dependency.
-- For new API endpoints, returning Java `record`s or Kotlin (`@Serializable`) `data class`es via
-  `queryProjection(...)` / `JdbcQueries` works cleanly with Jackson 2, Jackson 3, and
-  `kotlinx.serialization` with zero annotations.
+- For new API endpoints, returning immutable DTO classes or Kotlin (`@Serializable`) `data class`es
+  via `queryProjection(...)` / `JdbcQueries` works cleanly with Jackson and `kotlinx.serialization`
+  with zero annotations.
 - If an app round-trips `Model` / `Persistable` entities through Jackson directly, opt in with the
   provided zero-runtime-dependency mix-ins (`org.viablespark.persistence.jackson`):
 
 ```java
-// Jackson 2 (Spring Boot 3):
+// Jackson 2 (Spring 5.3 / Spring Boot 2.x):
 objectMapper
     .addMixIn(Persistable.class, PersistableJsonMixIn.class)
     .addMixIn(Key.class, KeyJsonMixIn.class);
-
-// Jackson 3 (Spring Boot 4):
-JsonMapper.builder()
-    .addMixIn(Persistable.class, PersistableJsonMixIn.class)
-    .addMixIn(Key.class, KeyJsonMixIn.class)
-    .build();
 ```
+
+*(The same `jackson-annotations` contract also works with Jackson 3 on `main` / Java 17+.)*
 
 `PersistableJsonMixIn` keeps `refs` intact for `save()` round-trips while hiding derived `isNew()`,
 `identifier`, and `id` (which throws for UUID/String keys). `KeyJsonMixIn` binds `"keys"` to
