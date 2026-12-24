@@ -18,7 +18,7 @@ because `protected final JdbcTemplate jdbc` is in scope. Follow this routing tab
 | Batch single-table writes | `insertAll()`, `updateAll()`, `deleteAll()` | `jdbc.batchUpdate(...)` |
 | Single-table read by PK | `repository.get(Key.of(...), Entity.class)` | `jdbc.queryForObject(...)` |
 | Single-table filtered read / count | `queryEntity(SqlQuery.fragment(...), ...)`, `queryOne(...)`, `count(...)` | `jdbc.query(...)` |
-| Dynamic `IN (...)` filter | `new SqlQuery().whereIn("col", ids)` / `andWhereIn` / `orWhereIn` | Hand-built `"?,?,?"` strings |
+| Dynamic `IN (...)` filter | `new SqlQuery().whereIn("col", ids)` / `andWhereIn` / `orWhereIn` / `conditionIn` | Hand-built `"?,?,?"` strings |
 | DTO / record / Kotlin `data class` read (including JOINs) | `queryProjection(SqlQuery.statement(...), Dto.class)` / `queryProjectionOne(...)` | `jdbc.query(sql, (rs, i) -> new Dto(...))` |
 | Custom multi-table `ResultSet` mapping | `query(SqlQuery.statement(...), rowMapper)` / `queryRows(...)` / `queryRow(...)` | `jdbc.query(sql, rowMapper)` |
 | Read-only / cross-table / reporting repository (no primary entity) | Extend or inject `JdbcQueries` (`queryProjection`, `queryRows`, `queryRow`) | Dummy `BaseRepository<FakeEntity>` or raw `JdbcTemplate` |
@@ -236,6 +236,7 @@ new SqlQuery()
     .whereIn("id", ids)                  // WHERE id IN (?, ...); empty -> 1 = 0
     .andWhereIn("status", statuses)      // AND status IN (?, ...); empty -> 1 = 0
     .orWhereIn("code", codes)            // OR code IN (?, ...); empty -> 1 = 0
+    .conditionIn("region", regions)      // WHERE or AND region IN (?, ...); for dynamic builders
     .condition("amount BETWEEN ? AND ?", low, high)
     .orderBy("col", Direction.DESC)      // ORDER BY col desc
     .orderBy("col2", Direction.ASC)      // Multiple: ORDER BY col desc, col2 asc
@@ -449,7 +450,7 @@ private RefValue supplierRef;
   `PersistableRowMapper` can supply the configured label column/alias. A SQL NULL FK maps to a null
   property.
 - `@Ref.value` must be nonblank for row mapping; `@Ref.label` is optional and skipped when blank.
-  `SchemaValidator` enforces the same rule (rejecting blank `value` when `label` is specified).
+  `SchemaValidator` enforces the same rule, rejecting any `@Ref` on `RefValue` with a blank `value`.
 - A null reference (or a reference with no FK value) writes SQL NULL when that property is included
   in the write; the database still enforces nullability.
 - Labels never trigger joins, cascades, or writes to the referenced table. Saving an unchanged
@@ -505,19 +506,24 @@ Default behavior is intentionally untouched and has **no** runtime JSON library 
 // Jackson 2 (Spring Boot 3):
 objectMapper
     .addMixIn(Persistable.class, PersistableJsonMixIn.class)
-    .addMixIn(Key.class, KeyJsonMixIn.class);
+    .addMixIn(Key.class, KeyJsonMixIn.class)
+    .addMixIn(RefValue.class, RefValueJsonMixIn.class);
 
 // Jackson 3 (Spring Boot 4):
 JsonMapper.builder()
     .addMixIn(Persistable.class, PersistableJsonMixIn.class)
     .addMixIn(Key.class, KeyJsonMixIn.class)
+    .addMixIn(RefValue.class, RefValueJsonMixIn.class)
     .build();
 ```
 
 `PersistableJsonMixIn` keeps `refs` intact for `save()` round-trips while hiding derived `isNew()`,
-`identifier`, and `id` (which throws for UUID/String keys). `KeyJsonMixIn` binds `"keys"` to
-type-neutral `parts()` / `setParts(...)` so String, UUID (deserialized as `String`), integral, and
-composite keys round-trip without `MismatchedInputException`.
+`identifier`, and `id` (which throws for UUID/String keys — note that subclasses overriding
+`getId()` with their own domain field will also have `id` hidden if registered on
+`Persistable.class`). `KeyJsonMixIn` and `RefValueJsonMixIn` bind `"keys"` / `"ref"` to
+type-neutral `parts()` / `setParts(...)` and `reference()` / `setReference(...)` so String, UUID
+(deserialized as `String`), integral, and composite keys round-trip without
+`MismatchedInputException`.
 
 ## Error Handling
 ```java

@@ -114,21 +114,31 @@ class RefValueTest {
     assertEquals(42L, numeric.asLong());
     assertEquals("OSHA 10", numeric.getValue());
     assertEquals("RefValue{id=42, label=OSHA 10}", numeric.toString());
-    assertThrows(IllegalArgumentException.class, numeric::asUuid);
+    IllegalArgumentException uuidMismatch =
+        assertThrows(IllegalArgumentException.class, numeric::asUuid);
+    assertTrue(uuidMismatch.getMessage().contains("Reference value contains"));
+
+    // Column-free RefValue equals DB-loaded RefValue carrying the column name
+    var loaded = RefValue.of("OSHA 10", "cert_id", 42L);
+    assertEquals(numeric, loaded);
+    assertEquals(numeric.hashCode(), loaded.hashCode());
 
     UUID uuid = UUID.randomUUID();
     var uuidRef = RefValue.ofId(uuid);
     assertEquals(uuid, uuidRef.asUuid());
     assertNull(uuidRef.getValue());
-    assertThrows(IllegalStateException.class, uuidRef::asLong);
+    assertThrows(IllegalArgumentException.class, uuidRef::asLong);
 
     var stringRef = RefValue.ofId("code-1");
     assertEquals("code-1", stringRef.asString());
 
     var empty = RefValue.ofId(null);
+    assertNull(empty.getRef());
     assertNull(empty.asLong());
     assertNull(empty.asUuid());
     assertNull(empty.asString());
+    assertEquals(new RefValue(), empty);
+    assertEquals(new RefValue().hashCode(), empty.hashCode());
   }
 
   @Test

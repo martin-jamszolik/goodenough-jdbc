@@ -428,4 +428,32 @@ public class SqlQueryTest {
     assertThrows(IllegalArgumentException.class, () -> new SqlQuery().whereIn("   ", List.of(1L)));
     assertThrows(NullPointerException.class, () -> new SqlQuery().whereIn("id", null));
   }
+
+  @Test
+  public void testConditionInStartsWhereOrAppendsAnd() {
+    SqlQuery first = new SqlQuery().conditionIn("id", List.of(1L, 2L));
+    assertEquals("WHERE id IN (?, ?)", first.sql());
+    assertEquals(2, first.values().length);
+
+    SqlQuery chained =
+        new SqlQuery().condition("active = ?", true).conditionIn("status", List.of("open", "new"));
+    assertEquals("WHERE active = ? AND status IN (?, ?)", chained.sql());
+    assertEquals(3, chained.values().length);
+
+    SqlQuery empty = new SqlQuery().condition("active = ?", true).conditionIn("id", List.of());
+    assertEquals("WHERE active = ? AND 1 = 0", empty.sql());
+    assertEquals(1, empty.values().length);
+  }
+
+  @Test
+  public void testRepeatedWhereOrWhereInThrows() {
+    assertThrows(
+        IllegalStateException.class, () -> new SqlQuery().where("a = ?", 1).where("b = ?", 2));
+    assertThrows(
+        IllegalStateException.class,
+        () -> new SqlQuery().where("a = ?", 1).whereIn("b", List.of(2)));
+    assertThrows(
+        IllegalStateException.class,
+        () -> new SqlQuery().whereIn("a", List.of(1)).where("b = ?", 2));
+  }
 }

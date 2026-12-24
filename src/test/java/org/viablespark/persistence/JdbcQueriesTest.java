@@ -86,6 +86,23 @@ class JdbcQueriesTest {
   }
 
   @Test
+  void queryRowReturnsEmptyWhenSingleRowMapsToNull() {
+    Optional<String> singleNull =
+        queries.queryRow(
+            SqlQuery.statement(
+                "SELECT CAST(NULL AS VARCHAR(20)) AS note FROM contractor WHERE sc_key = ?", 1L),
+            (rs, rowNum) -> rs.getString("note"));
+    assertTrue(singleNull.isEmpty());
+
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            queries.queryRow(
+                SqlQuery.statement("SELECT CAST(NULL AS VARCHAR(20)) AS note FROM contractor"),
+                (rs, rowNum) -> rs.getString("note")));
+  }
+
+  @Test
   void queryProjectionAndProjectionOneSupportJoinedDtos() {
     SqlQuery query =
         new SqlQuery()

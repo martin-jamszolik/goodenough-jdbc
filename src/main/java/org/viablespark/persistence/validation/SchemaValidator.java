@@ -145,17 +145,13 @@ public final class SchemaValidator {
         if (refAnnotation.isPresent()) {
           Ref ref = refAnnotation.get();
           boolean hasValue = !ref.value().isBlank();
-          boolean hasLabel = !ref.label().isBlank();
-          if (hasValue || hasLabel) {
-            validateSetter(entityClass, method, failures);
-          }
-          if (!hasValue && hasLabel) {
+          validateSetter(entityClass, method, failures);
+          if (!hasValue) {
             failures.add(
                 String.format(
                     "- @Ref on %s.%s using RefValue requires a value attribute",
                     entityClass.getName(), method.getName()));
-          }
-          if (hasValue) {
+          } else {
             columns.add(ref.value());
           }
         }
