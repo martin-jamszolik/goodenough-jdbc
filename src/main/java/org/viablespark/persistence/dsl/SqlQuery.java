@@ -71,6 +71,23 @@ public class SqlQuery {
     this.orderClauses = new ArrayList<>();
   }
 
+  private SqlQuery(SqlQuery source) {
+    this.mode = source.mode;
+    this.rawSql = source.rawSql;
+    this.rawValues = source.rawValues.clone();
+    this.kind = source.kind;
+    this.selectClause = source.selectClause;
+    this.bodyClauses = new ArrayList<>(source.bodyClauses);
+    this.scopeClauses.addAll(source.scopeClauses);
+    this.whereClauses = new ArrayList<>(source.whereClauses);
+    this.groupExpressions.addAll(source.groupExpressions);
+    this.havingClauses.addAll(source.havingClauses);
+    this.orderClauses = new ArrayList<>(source.orderClauses);
+    this.limit = source.limit;
+    this.offset = source.offset;
+    this.primaryKeyName = source.primaryKeyName;
+  }
+
   public static SqlQuery fragment(String sql, Object... values) {
     return new SqlQuery(sql, values, Kind.FRAGMENT);
   }
@@ -278,6 +295,59 @@ public class SqlQuery {
 
   public SqlQuery paginate(int maxRows, int startAt) {
     return limit(maxRows).offset(startAt);
+  }
+
+  /** Returns an independent copy of this query so callers can branch filters without mutation. */
+  public SqlQuery copy() {
+    return new SqlQuery(this);
+  }
+
+  /** Returns a copy of this composed query with {@code LIMIT} and {@code OFFSET} cleared. */
+  public SqlQuery withoutPaging() {
+    ensureComposable();
+    SqlQuery copy = copy();
+    copy.limit = null;
+    copy.offset = null;
+    return copy;
+  }
+
+  /**
+   * Returns a copy of this composed query with {@code ORDER BY}, {@code LIMIT}, and {@code OFFSET}
+   * cleared, suitable for counting matching rows.
+   */
+  public SqlQuery forCount() {
+    ensureComposable();
+    SqlQuery copy = copy();
+    copy.orderClauses.clear();
+    copy.limit = null;
+    copy.offset = null;
+    return copy;
+  }
+
+  public Integer getLimit() {
+    return limit;
+  }
+
+  public Integer getOffset() {
+    return offset;
+  }
+
+  /** Whether this query sets {@code LIMIT} or {@code OFFSET}. */
+  public boolean hasPaging() {
+    return limit != null || offset != null;
+  }
+
+  /** Whether this composed query declares {@code GROUP BY} or {@code HAVING}. */
+  public boolean hasGrouping() {
+    return !groupExpressions.isEmpty() || !havingClauses.isEmpty();
+  }
+
+  /**
+   * Whether this composed query uses clauses ({@code ORDER BY}, {@code GROUP BY}, {@code HAVING},
+   * {@code LIMIT}, or {@code OFFSET}) that make {@code SELECT COUNT(*)} wrong or invalid.
+   */
+  public boolean hasCountUnsafeClauses() {
+    return !orderClauses.isEmpty() || hasPaging() || hasGrouping();
   }
 
   public SqlQuery primaryKey(String pkName) {

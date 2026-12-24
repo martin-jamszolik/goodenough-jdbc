@@ -165,6 +165,20 @@ public final class RoundTripReport {
                 new SqlQuery().where("item_key > ?", 0).orderBy("item_key").limit(ROWS)),
         () -> plain.list(ROWS));
     measure(
+        "queryPage 25 rows with total",
+        1,
+        () -> items.queryPage(new SqlQuery().where("item_key > ?", 0).orderBy("item_key"), 25, 0),
+        () -> {
+          plain.list(25);
+          jdbc.queryForObject(
+              "SELECT COUNT(*) FROM ge_perf_item WHERE item_key > ?", Long.class, 0);
+        });
+    measure(
+        "querySlice 25 rows",
+        1,
+        () -> items.querySlice(new SqlQuery().where("item_key > ?", 0).orderBy("item_key"), 25),
+        () -> plain.list(26));
+    measure(
         "updateAll 100, null columns",
         1,
         () -> items.updateAll(stored),

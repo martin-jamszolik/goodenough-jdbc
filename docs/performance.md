@@ -11,7 +11,8 @@ Measured on MariaDB 10.2 with Connector/J 3.5.9 behind a simulated 20 ms round t
 | Call | Library | Plain `JdbcTemplate` |
 |---|---|---|
 | `save`, `updateFields`, `updateWhere` | 1 | 1, or 2 when a value is `null` |
-| `findById`, `get`, `queryEntity`, `queryOne`, `exists`, `count`, `delete` | 1 | 1 |
+| `findById`, `get`, `queryEntity`, `queryOne`, `querySlice`, `exists`, `count`, `delete` | 1 | 1 |
+| `queryPage` (with total count) | 1 (uses `COUNT(*) OVER()`) | 2 (`SELECT` + `COUNT(*)`) |
 | `insertAll`, `updateAll`, 100 rows with `null` values | 1 | 2 |
 | `updateAll`, `deleteAll` with `@Version`, 100 rows | 1 on MariaDB and PostgreSQL, otherwise 1 per row | 1 to 2, unchecked |
 | `saveAll`, 100 rows | 100 | 100 |

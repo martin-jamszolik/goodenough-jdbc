@@ -19,6 +19,9 @@ thing.
 - **Enums are bound by `name()`** instead of being passed to the driver unconverted.
 - **Keys of entities without `@PrimaryKey` must be plain or quoted column names.** They reach SQL
   text and could come from deserialized JSON.
+- **`count(SqlQuery)` rejects `orderBy`, `groupBy`, `having`, `limit`, and `offset`.** Those clauses
+  either broke `SELECT COUNT(*)` or returned empty results. Pass a filter-only query or call
+  `query.forCount()`.
 
 ### Fixed
 
@@ -45,6 +48,12 @@ thing.
 - `findById`, and overloads of `get`, `queryEntity`, `queryOne`, `exists`, and `count` that infer the
   entity class from the repository.
 - `SqlQuery.scope` for filters that no `orWhere` can widen, plus `groupBy` and `having`.
+- `Page<T>` and `Slice<T>` pagination via `queryPage` and `querySlice` on `BaseRepository` and
+  `JdbcQueries`, plus `SqlQuery.copy()`, `withoutPaging()`, and `forCount()`. Entity `queryPage`
+  uses `COUNT(*) OVER()` for a single round trip on databases that support it (MariaDB 10.2+,
+  PostgreSQL, MySQL 8+, SQL Server, Oracle, SQLite, H2) and falls back only when an out-of-range
+  offset yields zero rows. `JdbcQueries.queryPage` extracts `total_count` (or a custom alias) from
+  explicit SQL without requiring a `totalCount` field on the projection DTO.
 
 ### Performance
 

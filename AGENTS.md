@@ -11,8 +11,8 @@ Repo-local instructions for coding agents in `goodenough-jdbc` (4.x).
 
 ## Agent Behavior
 - Prefer `BaseRepository` (`save`, `updateFields`, `updateWhere`, `delete`, `findById`, `queryEntity`, `queryOne`,
-  `count`), `JdbcQueries` (superclass of `BaseRepository`, usable directly for read-only/cross-table
-  repositories via `queryProjection`, `queryProjectionOne`, `queryRows`, `queryRow`), `SqlQuery`
+  `queryPage`, `querySlice`, `count`), `JdbcQueries` (superclass of `BaseRepository`, usable directly for read-only/cross-table
+  repositories via `queryProjection`, `queryProjectionOne`, `queryPage`, `querySlice`, `queryRows`, `queryRow`), `SqlQuery`
   (`fragment`, `statement`, `whereIn`), `PersistableRowMapper` (Spring `RowMapper<E>`), and
   `RelationLoader` over raw `JdbcTemplate` calls.
 - Never emit legacy `SqlQuery.raw(...)` or `SqlRowSet`-based mappers (`PersistableMapper` was

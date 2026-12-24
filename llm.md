@@ -252,6 +252,37 @@ List<MyEntity> results = repository.queryEntity(
     MyEntity.class
 );
 
+// Single-trip pagination with total count (uses COUNT(*) OVER() on MariaDB 10.2+, Postgres, MySQL 8+, etc.)
+Page<MyEntity> page = repository.queryPage(
+    new SqlQuery()
+        .scope("tenant_id = ?", tenantId)
+        .where("status = ?", "active")
+        .orderBy("created_date", SqlQuery.Direction.DESC),
+    20, // limit
+    40  // offset
+);
+
+// Single-trip slice without COUNT(*) (works with offset or keyset WHERE)
+Slice<MyEntity> slice = repository.querySlice(
+    new SqlQuery()
+        .scope("tenant_id = ?", tenantId)
+        .where("id > ?", lastSeenId)
+        .orderBy("id", SqlQuery.Direction.ASC),
+    20
+);
+
+// Single-trip projection page: include COUNT(*) OVER() AS total_count; DTO stays clean
+Page<MySummary> summaryPage = repository.queryPage(
+    new SqlQuery()
+        .selectColumns("id", "display_name AS name", "COUNT(*) OVER() AS total_count")
+        .from("my_entity")
+        .where("status = ?", "active")
+        .orderBy("id"),
+    MySummary.class,
+    20,
+    40
+);
+
 // Single-result entity read
 Optional<MyEntity> one = repository.queryOne(
     new SqlQuery().where("id = ?", 1L),
@@ -302,15 +333,21 @@ new SqlQuery()
     .offset(20)
     .paginate(pageSize, offset);         // Convenience for limit + offset
 
+// Branching a mutable SqlQuery safely
+SqlQuery copy = filter.copy();           // Independent copy of all clauses
+SqlQuery unpaged = paged.withoutPaging();// Clears LIMIT and OFFSET, keeps ORDER BY
+SqlQuery countable = paged.forCount();   // Clears ORDER BY, LIMIT, and OFFSET for count()
+
 // Explicit raw factories (preferred over legacy SqlQuery.raw)
 SqlQuery.fragment("WHERE status = ?", "active");
 SqlQuery.statement("SELECT * FROM t1 INNER JOIN t2 ON ... WHERE x > ?", value);
 ```
 
-`SqlQuery` instances are mutable — do not reuse one instance across multiple repository calls.
-Entity operations (`queryEntity`, `queryOne`, `count`) accept **fragments** only.
+`SqlQuery` instances are mutable — use `copy()` (or `withoutPaging()` / `forCount()`) before branching.
+Entity operations (`queryEntity`, `queryOne`, `queryPage`, `querySlice`, `count`) accept **fragments** only.
+`count(...)` rejects `orderBy`, `groupBy`, `having`, `limit`, and `offset` — call `query.forCount()`.
 Custom-row and projection operations (`query`, `queryRows`, `queryRow`, `queryProjection`,
-`queryProjectionOne`) accept **complete statements** only.
+`queryProjectionOne`, `JdbcQueries.queryPage`, `JdbcQueries.querySlice`) accept **complete statements** only.
 
 ## Projection Reads
 
