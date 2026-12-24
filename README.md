@@ -312,7 +312,8 @@ Key Methods:
 - **`limit()`**, **`offset()`**, **`paginate()`**: Control result pagination
 - **`copy()`**, **`withoutPaging()`**, **`forCount()`**: Branch a mutable `SqlQuery` safely without mutating the original
 - **`SqlQuery.statement()`**: Use a complete SQL statement for projections and custom rows
-- **`SqlQuery.fragment()`**: Use a raw query fragment with `queryEntity`, `queryOne`, `queryPage`, `querySlice`, or `count`
+- **`SqlQuery.fragment()`**: Use a raw query fragment with `queryEntity`, `queryOne`, `querySlice`, or
+  `count`. Entity `queryPage` needs a composed `new SqlQuery()`
 
 Legacy `SqlQuery.raw()` works in either context for compatibility. Prefer `statement()` and
 `fragment()` in new code so context mistakes are rejected before execution.
@@ -442,7 +443,8 @@ See the [changelog](CHANGELOG.md) for the full 4.1.0 list.
   `RuntimeException`) when an unversioned update affects 0 rows, and
   `OptimisticLockingFailureException` when a `@Version` is stale.
 - **Enums are bound by `name()`.** If you use native PostgreSQL `ENUM` columns without
-  `stringtype=unspecified`, cast the parameter (`?::my_enum`) or keep an explicit conversion.
+  `stringtype=unspecified`, `save()` fails: add that setting to the JDBC URL. In hand-written SQL you
+  can cast the parameter instead (`?::my_enum`).
 - **Generic repository superclasses:** Class-free methods (`findById`, `queryPage`, `querySlice`,
   etc.) infer the entity class from the concrete subclass declaration. If your app has an
   instantiated generic repository (`new AppRepo<Order>(jdbc)`), pass the class to

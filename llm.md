@@ -95,8 +95,8 @@ List<OrderSummary> rows = orderRepository.queryProjection(
 - **Legacy `SqlQuery.raw(...)`:** Never emit it in new code. Use `SqlQuery.fragment(...)` for
   entity methods and `SqlQuery.statement(...)` for projections/custom `RowMapper` methods.
 - **No manual `DataClassRowMapper` / `GeneratedKeyHolder`:** `queryProjection` and `save()` already
-  manage them (and `queryProjection` maps records/immutable data classes ~29× faster than Spring's
-  `DataClassRowMapper`).
+  manage them, and `queryProjection` maps records and immutable data classes faster than Spring's
+  `DataClassRowMapper` (see `docs/performance.md`).
 - **Porting paginated queries to `queryPage` / `querySlice`:**
   - Strip any trailing `LIMIT`/`OFFSET` from raw SQL—`queryPage` and `querySlice` append their own
     and a duplicate `LIMIT` will fail.
@@ -109,8 +109,9 @@ List<OrderSummary> rows = orderRepository.queryProjection(
     directly from the `ResultSet`.
   - `Page` and `Slice` intentionally omit `isEmpty()` so Jackson 2/3 round-trips cleanly—use
     `page.items().isEmpty()`.
-  - `BaseRepository.queryPage` and `querySlice` have no `Class<E>` overload; generic repository
-    superclasses must pass `super(jdbc, entityClass)`.
+  - `BaseRepository.queryPage` and `querySlice` have no `Class<E>` overload. Concrete subclasses
+    (`OrderRepo extends AppRepo<Order>`) infer the entity; a generic repository instantiated directly
+    (`new AppRepo<Order>(jdbc)`) must pass the class to `super(jdbc, entityClass)`.
 - **Stricter 4.1.0 rejections when upgrading existing apps:**
   - Bare `@Ref` colliding with `@PrimaryKey("id")` now throws—add `@Named("fk_col")` or `@Ref("fk_col")`.
   - `SchemaValidator` now scopes to the connection's current schema (`@Named("schema.table")` for
@@ -120,7 +121,8 @@ List<OrderSummary> rows = orderRepository.queryProjection(
   - `save()` throws `IllegalStateException` directly (not wrapped in `RuntimeException`) on 0
     affected rows, and `OptimisticLockingFailureException` when `@Version` is stale.
   - Enums bind via `Enum.name()`. On PostgreSQL native `ENUM` columns without
-    `stringtype=unspecified`, cast explicitly (`?::my_enum`).
+    `stringtype=unspecified` in the JDBC URL, `save()` fails; add it. Cast (`?::my_enum`) only in
+    hand-written SQL.
   - Direct `jdbc.update(...)` / `jdbc.query(...)` escape hatches on MariaDB still pay an extra round
     trip on `null` unless `spring.jdbc.getParameterType.ignore=true` is set in classpath-root
     `spring.properties` (not `application.properties`).
