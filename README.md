@@ -382,6 +382,7 @@ See the [ProposalMapper](src/test/java/org/viablespark/persistence/ProposalMappe
 - `PersistableRowMapper<E>` implements `RowMapper<E>` directly (`public E mapRow(ResultSet rs, int rowNum) throws SQLException`). For nested Java lambdas that cannot declare checked exceptions (such as `Map.computeIfAbsent`), use `mapRowUnchecked(rs, rowNum)`, which translates `SQLException` to Spring's `UncategorizedSQLException`.
 - `BaseRepository<E>` now extends `JdbcQueries`, which can also be used or subclassed directly for read-only, cross-table, or reporting repositories with no primary entity.
 - `SqlQuery` adds `whereIn`, `andWhereIn`, and `orWhereIn` for dynamic `IN (?, ...)` filters (empty collections safely render `1 = 0`).
+- Added opt-in, zero-runtime-dependency Jackson mix-ins (`org.viablespark.persistence.jackson.PersistableJsonMixIn` and `KeyJsonMixIn`, using `compileOnly` `jackson-annotations` shared by Jackson 2 and Jackson 3) to keep `refs` intact for round-trips while hiding throwing/derived getters and fixing non-numeric `Key` deserialization. Default behavior is unchanged unless registered.
 
 ## Notes on Java Compatibility
 

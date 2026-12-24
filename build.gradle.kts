@@ -36,6 +36,9 @@ repositories {
 dependencies {
     api("org.springframework:spring-jdbc:$springFrameworkVersion")
     implementation("org.slf4j:slf4j-api:$slf4jVersion")
+    // Optional compile-only annotations for opt-in mix-ins in org.viablespark.persistence.jackson.
+    // Shared by both Jackson 2 (Spring Boot 3) and Jackson 3 (Spring Boot 4); zero runtime dependency.
+    compileOnly("com.fasterxml.jackson.core:jackson-annotations:2.21")
 
     // Kotlin only needed for tests (compatibility checks / data classes)
     testImplementation(kotlin("stdlib"))
@@ -45,6 +48,7 @@ dependencies {
     testImplementation("org.hsqldb:hsqldb:2.7.4")
     testImplementation("org.springframework:spring-jdbc:$springFrameworkVersion")
     testImplementation("org.springframework:spring-test:$springFrameworkVersion")
+    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.21.7")
     testImplementation("ch.qos.logback:logback-classic:1.5.20")
     testImplementation("org.mockito:mockito-core:5.20.0")
 

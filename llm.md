@@ -494,13 +494,30 @@ See [partial writes](docs/partial-writes.md) for semantics and verification.
 
 ## JSON / REST API Boundary Convention
 
-Keep **write models** (`Model` / `Persistable` entities) separate from **API response models**:
-- Return Java `record`s or Kotlin `data class`es via `queryProjection(...)` / `JdbcQueries` from
-  controllers. They serialize cleanly with Jackson/Kotlin with zero persistence metadata leaks.
-- Avoid returning `Model` entities directly from JSON endpoints without a DTO or Jackson mix-in:
-  `Persistable` exposes `getRefs()`, `isNew()`, `getIdentifier()`, and `getId()` (which throws
-  `IllegalStateException` for UUID/String keys), and `RefValue` serializes its internal `value`/`ref`
-  fields including the SQL column name.
+Default behavior is intentionally untouched and has **no** runtime JSON library dependency.
+- For new API endpoints, returning Java `record`s or Kotlin (`@Serializable`) `data class`es via
+  `queryProjection(...)` / `JdbcQueries` works cleanly with Jackson 2, Jackson 3, and
+  `kotlinx.serialization` with zero annotations.
+- If an app round-trips `Model` / `Persistable` entities through Jackson directly, opt in with the
+  provided zero-runtime-dependency mix-ins (`org.viablespark.persistence.jackson`):
+
+```java
+// Jackson 2 (Spring Boot 3):
+objectMapper
+    .addMixIn(Persistable.class, PersistableJsonMixIn.class)
+    .addMixIn(Key.class, KeyJsonMixIn.class);
+
+// Jackson 3 (Spring Boot 4):
+JsonMapper.builder()
+    .addMixIn(Persistable.class, PersistableJsonMixIn.class)
+    .addMixIn(Key.class, KeyJsonMixIn.class)
+    .build();
+```
+
+`PersistableJsonMixIn` keeps `refs` intact for `save()` round-trips while hiding derived `isNew()`,
+`identifier`, and `id` (which throws for UUID/String keys). `KeyJsonMixIn` binds `"keys"` to
+type-neutral `parts()` / `setParts(...)` so String, UUID (deserialized as `String`), integral, and
+composite keys round-trip without `MismatchedInputException`.
 
 ## Error Handling
 ```java

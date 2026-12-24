@@ -146,13 +146,22 @@ public class Key implements Serializable {
     primary.setValue(normalize(value));
   }
 
-  /** Numeric compatibility view. Use {@link #parts()} for UUID or String keys. */
+  /**
+   * Numeric compatibility view. Use {@link #parts()} for UUID or String keys. Bean-based JSON
+   * serializers bind to this method and {@link #setKeys(Collection)} by default, which breaks
+   * deserialization of non-numeric keys; register {@code
+   * org.viablespark.persistence.jackson.KeyJsonMixIn} to opt into type-neutral {@code parts()} /
+   * {@code setParts(...)} JSON binding.
+   */
   @SuppressWarnings({"unchecked", "rawtypes"})
   public Collection<Pair<String, Long>> getKeys() {
     return (Collection) Collections.unmodifiableCollection(keys.values());
   }
 
-  /** Numeric compatibility mutator. Use {@link #setParts(Collection)} for other key types. */
+  /**
+   * Numeric compatibility mutator. Use {@link #setParts(Collection)} for UUID or String keys. See
+   * {@code org.viablespark.persistence.jackson.KeyJsonMixIn} for opt-in JSON binding.
+   */
   public void setKeys(Collection<Pair<String, Long>> parts) {
     setParts(parts);
   }
