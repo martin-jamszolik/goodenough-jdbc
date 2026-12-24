@@ -18,7 +18,9 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.Date;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 /** */
@@ -376,5 +378,54 @@ public class SqlQueryTest {
     } catch (NullPointerException e) {
       assertEquals("SQL must not be null", e.getMessage());
     }
+  }
+
+  @Test
+  public void testWhereInWithMultipleValuesCopiesCollection() {
+    List<Long> ids = new ArrayList<>(List.of(10L, 20L, 30L));
+    SqlQuery q = new SqlQuery().whereIn("order_id", ids);
+    ids.add(40L);
+
+    assertEquals("WHERE order_id IN (?, ?, ?)", q.sql());
+    assertEquals(3, q.values().length);
+    assertEquals(10L, q.values()[0]);
+    assertEquals(20L, q.values()[1]);
+    assertEquals(30L, q.values()[2]);
+  }
+
+  @Test
+  public void testWhereInWithEmptyCollectionProducesFalsePredicate() {
+    SqlQuery q = new SqlQuery().whereIn("order_id", List.of());
+
+    assertEquals("WHERE 1 = 0", q.sql());
+    assertEquals(0, q.values().length);
+  }
+
+  @Test
+  public void testAndWhereInAndOrWhereIn() {
+    SqlQuery q =
+        new SqlQuery()
+            .where("tenant_id = ?", 7L)
+            .andWhereIn("status", List.of("open", "pending"))
+            .orWhereIn("priority", List.of("urgent"));
+
+    assertEquals("WHERE tenant_id = ? AND status IN (?, ?) OR priority IN (?)", q.sql());
+    assertEquals(4, q.values().length);
+    assertEquals(7L, q.values()[0]);
+    assertEquals("open", q.values()[1]);
+    assertEquals("pending", q.values()[2]);
+    assertEquals("urgent", q.values()[3]);
+  }
+
+  @Test
+  public void testAndWhereInAndOrWhereInRequirePrecedingWhere() {
+    assertThrows(IllegalStateException.class, () -> new SqlQuery().andWhereIn("id", List.of(1L)));
+    assertThrows(IllegalStateException.class, () -> new SqlQuery().orWhereIn("id", List.of(1L)));
+  }
+
+  @Test
+  public void testWhereInRejectsInvalidArguments() {
+    assertThrows(IllegalArgumentException.class, () -> new SqlQuery().whereIn("   ", List.of(1L)));
+    assertThrows(NullPointerException.class, () -> new SqlQuery().whereIn("id", null));
   }
 }

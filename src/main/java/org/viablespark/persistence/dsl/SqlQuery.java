@@ -15,6 +15,7 @@ package org.viablespark.persistence.dsl;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
@@ -129,6 +130,43 @@ public class SqlQuery {
       throw new IllegalStateException("orWhere requires at least one preceding where condition");
     }
     whereClauses.add(WhereClause.or(normalize(fragment), sanitize(values)));
+    return this;
+  }
+
+  /**
+   * Adds a {@code WHERE column IN (?, ...)} predicate. An empty collection produces {@code 1 = 0}
+   * so dynamic filters remain valid SQL without returning rows.
+   */
+  public SqlQuery whereIn(String column, Collection<?> values) {
+    ensureComposable();
+    SqlClause clause = buildInClause(column, values);
+    whereClauses.add(WhereClause.initial(clause.clause(), clause.values()));
+    return this;
+  }
+
+  /**
+   * Appends an {@code AND column IN (?, ...)} predicate. Requires a preceding {@code where} clause.
+   */
+  public SqlQuery andWhereIn(String column, Collection<?> values) {
+    ensureComposable();
+    if (whereClauses.isEmpty()) {
+      throw new IllegalStateException("andWhereIn requires at least one preceding where condition");
+    }
+    SqlClause clause = buildInClause(column, values);
+    whereClauses.add(WhereClause.and(clause.clause(), clause.values()));
+    return this;
+  }
+
+  /**
+   * Appends an {@code OR column IN (?, ...)} predicate. Requires a preceding {@code where} clause.
+   */
+  public SqlQuery orWhereIn(String column, Collection<?> values) {
+    ensureComposable();
+    if (whereClauses.isEmpty()) {
+      throw new IllegalStateException("orWhereIn requires at least one preceding where condition");
+    }
+    SqlClause clause = buildInClause(column, values);
+    whereClauses.add(WhereClause.or(clause.clause(), clause.values()));
     return this;
   }
 
@@ -292,6 +330,19 @@ public class SqlQuery {
               return column.trim();
             })
         .collect(Collectors.joining(", "));
+  }
+
+  private static SqlClause buildInClause(String column, Collection<?> values) {
+    String normalizedColumn = normalize(column);
+    if (normalizedColumn.isEmpty()) {
+      throw new IllegalArgumentException("Column must not be blank");
+    }
+    Objects.requireNonNull(values, "IN values must not be null");
+    if (values.isEmpty()) {
+      return new SqlClause("1 = 0", new Object[0]);
+    }
+    String placeholders = String.join(", ", Collections.nCopies(values.size(), "?"));
+    return new SqlClause(normalizedColumn + " IN (" + placeholders + ")", values.toArray());
   }
 
   private static String normalize(String fragment) {

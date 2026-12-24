@@ -13,24 +13,26 @@
 
 package org.viablespark.persistence;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import org.springframework.jdbc.support.rowset.SqlRowSet;
+import org.springframework.jdbc.core.RowMapper;
 
-public class ProposalTaskMapper implements PersistableMapper<ProposalTask> {
+public class ProposalTaskMapper implements RowMapper<ProposalTask> {
   private final Map<Key, Proposal> proposals = new LinkedHashMap<>();
   private final Map<Key, Task> tasks = new LinkedHashMap<>();
 
   @Override
-  public ProposalTask mapRow(SqlRowSet rs, int rowNum) {
+  public ProposalTask mapRow(ResultSet rs, int rowNum) throws SQLException {
     var proposalTask = PersistableRowMapper.of(ProposalTask.class).mapRow(rs, rowNum);
     if (rs.getObject("pr_key") != null) {
       var prop =
           proposals.computeIfAbsent(
               Key.of("pr_key", rs.getLong("pr_key")),
-              pr_key -> PersistableRowMapper.of(Proposal.class).mapRow(rs, rowNum));
+              pr_key -> PersistableRowMapper.of(Proposal.class).mapRowUnchecked(rs, rowNum));
       proposalTask.setProposal(prop);
       prop.addTask(proposalTask);
     }
@@ -38,7 +40,7 @@ public class ProposalTaskMapper implements PersistableMapper<ProposalTask> {
       var task =
           tasks.computeIfAbsent(
               Key.of("t_key", rs.getLong("t_key")),
-              t_key -> PersistableRowMapper.of(Task.class).mapRow(rs, rowNum));
+              t_key -> PersistableRowMapper.of(Task.class).mapRowUnchecked(rs, rowNum));
       proposalTask.setTask(task);
     }
     return proposalTask;

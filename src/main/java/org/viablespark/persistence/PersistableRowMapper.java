@@ -13,28 +13,25 @@
 
 package org.viablespark.persistence;
 
-import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.BeanPropertyRowMapper;
-import org.springframework.jdbc.support.rowset.SqlRowSet;
-import org.springframework.jdbc.support.rowset.SqlRowSetMetaData;
+import org.springframework.jdbc.core.RowMapper;
 import org.viablespark.persistence.dsl.Named;
 import org.viablespark.persistence.dsl.Ref;
 import org.viablespark.persistence.dsl.WithSql;
 
-public class PersistableRowMapper<E extends Persistable> implements PersistableMapper<E> {
+public class PersistableRowMapper<E extends Persistable> implements RowMapper<E> {
   private final BeanPropertyRowMapper<E> propertyMapper;
   private final Class<E> mappedType;
   private final List<Method> namedMethods;
@@ -76,7 +73,9 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
             cls, (target) -> new PersistableRowMapper<>((Class<E>) target));
   }
 
-  E mapRow(ResultSet rs, int rowNum) throws SQLException {
+  @Override
+  public E mapRow(ResultSet rs, int rowNum) throws SQLException {
+    Objects.requireNonNull(rs, "ResultSet must not be null");
     try {
       var bean = propertyMapper.mapRow(rs, rowNum);
       assignPrimaryKey(Objects.requireNonNull(bean), rs);
@@ -93,16 +92,17 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
     }
   }
 
-  @Override
-  public E mapRow(SqlRowSet rs, int rowNum) {
+  /**
+   * Maps the current row without throwing a checked {@link SQLException}, suitable for nested Java
+   * lambdas such as {@link java.util.Map#computeIfAbsent}. Any {@link SQLException} is translated
+   * to Spring's {@link UncategorizedSQLException}.
+   */
+  public E mapRowUnchecked(ResultSet rs, int rowNum) {
     try {
-      return mapRow(proxy(rs), rowNum);
+      return mapRow(rs, rowNum);
     } catch (SQLException ex) {
-      String message =
-          String.format(
-              "Failed to map row %d for %s: %s", rowNum, mappedType.getName(), ex.getMessage());
-      log.error(message, ex);
-      throw new RuntimeException(message, ex);
+      throw new UncategorizedSQLException(
+          "Map row " + rowNum + " to " + mappedType.getName(), null, ex);
     }
   }
 
@@ -216,10 +216,10 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
       var ref = WithSql.getAnnotation(m, entity.getClass(), Ref.class).orElseThrow();
 
       if (foreignType.equals(RefValue.class)) {
-        if (ref.value().isBlank() || ref.label().isBlank()) {
+        if (ref.value().isBlank()) {
           throw new IllegalArgumentException(
               String.format(
-                  "@Ref on %s.%s requires both value and label when used with RefValue",
+                  "@Ref on %s.%s requires a nonblank value attribute when used with RefValue",
                   entity.getClass().getSimpleName(), m.getName()));
         }
 
@@ -229,13 +229,16 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
                 ref.value(),
                 String.format(
                     "@Ref mapping for %s.%s", entity.getClass().getSimpleName(), m.getName()));
-        int labelIdx = columnIndex(rs, ref.label());
         Object value = rs.getObject(valueIdx);
         if (value == null) {
           invokeSetter(entity, m, null);
           continue;
         }
-        String labelValue = labelIdx > 0 ? rs.getString(labelIdx) : null;
+        String labelValue = null;
+        if (!ref.label().isBlank()) {
+          int labelIdx = columnIndex(rs, ref.label());
+          labelValue = labelIdx > 0 ? rs.getString(labelIdx) : null;
+        }
         var fkValue = new RefValue(labelValue, Pair.of(ref.value(), value));
         invokeSetter(entity, m, fkValue);
 
@@ -292,64 +295,6 @@ public class PersistableRowMapper<E extends Persistable> implements PersistableM
               "Failed to invoke setter '%s' for %s.%s: %s",
               setterName, entity.getClass().getSimpleName(), accessor.getName(), ex.getMessage()),
           ex);
-    }
-  }
-
-  private static ResultSet proxy(SqlRowSet on) {
-    return (ResultSet)
-        Proxy.newProxyInstance(
-            on.getClass().getClassLoader(),
-            new Class[] {ResultSet.class},
-            new SqlRowSetWrapper(on));
-  }
-
-  private record SqlRowSetWrapper(SqlRowSet rows) implements InvocationHandler {
-
-    @Override
-    @SuppressWarnings("UseSpecificCatch")
-    public Object invoke(Object target, Method method, Object[] args) throws Throwable {
-      if (method.getName().equals("getMetaData")) {
-        return proxyMetaData(rows.getMetaData());
-      }
-
-      if ("getObject".equals(method.getName())
-          && args.length == 2
-          && isIntegerType(method.getParameterTypes()[0])
-          && args[1].equals(LocalDate.class)) {
-        return rows.getDate((Integer) args[0]);
-      }
-      var targetMethod = rows.getClass().getMethod(method.getName(), method.getParameterTypes());
-      try {
-        return targetMethod.invoke(rows, args);
-      } catch (Exception ex) {
-        throw new SQLException(ex.getMessage(), ex);
-      }
-    }
-
-    static ResultSetMetaData proxyMetaData(SqlRowSetMetaData meta) {
-      return (ResultSetMetaData)
-          Proxy.newProxyInstance(
-              meta.getClass().getClassLoader(),
-              new Class[] {ResultSetMetaData.class},
-              new SqlRowSetMetaDataWrapper(meta));
-    }
-  }
-
-  static class SqlRowSetMetaDataWrapper implements InvocationHandler {
-    private final SqlRowSetMetaData meta;
-
-    public SqlRowSetMetaDataWrapper(SqlRowSetMetaData meta) {
-      this.meta = meta;
-    }
-
-    @Override
-    public Object invoke(Object o, Method method, Object[] args) throws Throwable {
-      if (method.getName().equals("getColumnLabel")) {
-        return meta.getColumnLabel((int) args[0]);
-      }
-      return meta.getClass()
-          .getMethod(method.getName(), method.getParameterTypes())
-          .invoke(meta, args);
     }
   }
 }

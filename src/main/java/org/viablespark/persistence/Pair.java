@@ -56,9 +56,7 @@ public class Pair<T, Y> implements Serializable {
 
   @Override
   public int hashCode() {
-    int hash = 5;
-    hash = 37 * hash + Objects.hashCode(this.key);
-    return hash;
+    return Objects.hash(key, value);
   }
 
   @Override

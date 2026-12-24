@@ -31,7 +31,7 @@ repositories {
 }
 
 dependencies {
-    implementation("org.viablespark:goodenough-jdbc:3.0.0")
+    implementation("org.viablespark:goodenough-jdbc:4.0.0")
     runtimeOnly("org.postgresql:postgresql:YOUR_DRIVER_VERSION") // Choose your JDBC driver
 }
 ```
@@ -72,7 +72,7 @@ For Maven, configure a `github` server in `~/.m2/settings.xml`, then add:
 <dependency>
   <groupId>org.viablespark</groupId>
   <artifactId>goodenough-jdbc</artifactId>
-  <version>3.0.0</version>
+  <version>4.0.0</version>
 </dependency>
 ```
 
@@ -368,11 +368,21 @@ var results = repository.query(
 );
 ```
 
-- For most use cases, `PersistableRowMapper` is sufficient.
-- Use `PersistableMapper` for custom scalar, DTO, or entity mappings.
+- For most use cases, `PersistableRowMapper` (which implements Spring's `RowMapper<E>`) is sufficient.
+- Use a standard Spring `RowMapper<T>` with `ResultSet` for custom scalar, DTO, or entity mappings.
+- Inside nested Java lambdas that cannot throw checked `SQLException` (such as `Map.computeIfAbsent`), call `PersistableRowMapper.of(...).mapRowUnchecked(rs, rowNum)`.
 
 **Advanced Example:**  
 See the [ProposalMapper](src/test/java/org/viablespark/persistence/ProposalMapper.java) for a detailed example of custom mapping.
+
+## Upgrading from 3.x to 4.0
+
+- `PersistableMapper<T>` and the internal `SqlRowSet` proxy wrapper have been removed.
+- `BaseRepository.query`, `queryRows`, and `queryRow` now accept Spring's standard `org.springframework.jdbc.core.RowMapper<T>` backed directly by `ResultSet` (unlocking `getObject(col, LocalDate.class)`, `LocalDateTime.class`, `UUID.class`, etc., without proxy overhead).
+- `PersistableRowMapper<E>` implements `RowMapper<E>` directly (`public E mapRow(ResultSet rs, int rowNum) throws SQLException`). For nested Java lambdas that cannot declare checked exceptions (such as `Map.computeIfAbsent`), use `mapRowUnchecked(rs, rowNum)`, which translates `SQLException` to Spring's `UncategorizedSQLException`.
+- `BaseRepository<E>` now extends `JdbcQueries`, which can also be used or subclassed directly for read-only, cross-table, or reporting repositories with no primary entity.
+- `SqlQuery` adds `whereIn`, `andWhereIn`, and `orWhereIn` for dynamic `IN (?, ...)` filters (empty collections safely render `1 = 0`).
+- Added opt-in, zero-runtime-dependency Jackson mix-ins (`org.viablespark.persistence.jackson.PersistableJsonMixIn` and `KeyJsonMixIn`, using `compileOnly` `jackson-annotations` shared by Jackson 2 and Jackson 3) to keep `refs` intact for round-trips while hiding throwing/derived getters and fixing non-numeric `Key` deserialization. Default behavior is unchanged unless registered.
 
 ## Notes on Java Compatibility
 
@@ -394,7 +404,7 @@ The test suite demonstrates real-world usage patterns covering common developmen
 | **Query with Conditions** | [`testQuery()`](src/test/java/org/viablespark/persistence/ProposalRepositoryTest.java#L106) | Filter entities using SqlQuery WHERE clause with parameters |
 | **Join Multiple Tables** | [`testGetProposalWithTasks()`](src/test/java/org/viablespark/persistence/ProposalTaskRepositoryTest.java#L32) | Execute multi-table JOIN query to map many-to-many relationships |
 | **Custom Row Mapper** | [`testRowQuery()`](src/test/java/org/viablespark/persistence/ProposalRepositoryTest.java#L115) | Use custom mapper to handle JOIN queries with related entities |
-| **Manual Row Mapping** | [`testRowSetQuery()`](src/test/java/org/viablespark/persistence/ProposalRepositoryTest.java#L120) | Map result sets manually using lambda expressions |
+| **Manual Row Mapping** | [`testRowSetQuery()`](src/test/java/org/viablespark/persistence/ProposalRepositoryTest.java#L134) | Map `ResultSet` rows manually using a `RowMapper` lambda |
 | **Insert with Foreign Key** | [`testInsertNote()`](src/test/java/org/viablespark/persistence/NoteRepositoryTest.java#L48) | Create entity with nested foreign key relationships |
 | **Select with Relations** | [`testSelectNote()`](src/test/java/org/viablespark/persistence/NoteRepositoryTest.java#L53) | Retrieve entity and verify foreign key references are populated |
 | **Query DSL & Projections** | [`RepositoryEnhancementsTest`](src/test/java/org/viablespark/persistence/RepositoryEnhancementsTest.java) | Positional query builder, single-row helpers, and DTO projection reads |
