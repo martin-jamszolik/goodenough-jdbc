@@ -111,6 +111,10 @@ public class SqlQuery {
 
   public SqlQuery where(String fragment, Object... values) {
     ensureComposable();
+    if (!whereClauses.isEmpty()) {
+      throw new IllegalStateException(
+          "where can only be called once; use andWhere, orWhere, or condition");
+    }
     whereClauses.add(WhereClause.initial(normalize(fragment), sanitize(values)));
     return this;
   }
@@ -139,6 +143,10 @@ public class SqlQuery {
    */
   public SqlQuery whereIn(String column, Collection<?> values) {
     ensureComposable();
+    if (!whereClauses.isEmpty()) {
+      throw new IllegalStateException(
+          "whereIn can only be called once; use andWhereIn, orWhereIn, or conditionIn");
+    }
     SqlClause clause = buildInClause(column, values);
     whereClauses.add(WhereClause.initial(clause.clause(), clause.values()));
     return this;
@@ -167,6 +175,20 @@ public class SqlQuery {
     }
     SqlClause clause = buildInClause(column, values);
     whereClauses.add(WhereClause.or(clause.clause(), clause.values()));
+    return this;
+  }
+
+  /**
+   * Adds a {@code column IN (?, ...)} predicate as {@code WHERE} if no predicate exists yet, or as
+   * {@code AND} otherwise. Ideal for dynamic filter builders.
+   */
+  public SqlQuery conditionIn(String column, Collection<?> values) {
+    ensureComposable();
+    SqlClause clause = buildInClause(column, values);
+    whereClauses.add(
+        whereClauses.isEmpty()
+            ? WhereClause.initial(clause.clause(), clause.values())
+            : WhereClause.and(clause.clause(), clause.values()));
     return this;
   }
 

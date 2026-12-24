@@ -12,9 +12,12 @@ import static org.mockito.Mockito.when;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.Time;
 import java.sql.Timestamp;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.LocalTime;
+import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.UncategorizedSQLException;
 import org.viablespark.persistence.dsl.Named;
@@ -314,6 +317,84 @@ class PersistableRowMapperAdvancedTest {
     EntityWithLocalDateField result = mapper.mapRow(rs, 1);
     assertNotNull(result);
     assertEquals(LocalDate.of(2024, 1, 15), result.getCreatedDate());
+  }
+
+  @Test
+  void handlesNamedTemporalAndUuidConversions() throws SQLException {
+    var mapper = PersistableRowMapper.of(EntityWithNamedTemporalAndUuid.class);
+    ResultSet rs = mock(ResultSet.class);
+    ResultSetMetaData metaData = mock(ResultSetMetaData.class);
+    UUID expectedUuid = UUID.randomUUID();
+    LocalDateTime expectedDateTime = LocalDateTime.of(2026, 6, 15, 14, 30, 0);
+    LocalTime expectedTime = LocalTime.of(9, 15, 0);
+
+    when(rs.getMetaData()).thenReturn(metaData);
+    when(metaData.getColumnCount()).thenReturn(4);
+    when(metaData.getColumnLabel(1)).thenReturn("id");
+    when(metaData.getColumnLabel(2)).thenReturn("updated_ts");
+    when(metaData.getColumnLabel(3)).thenReturn("start_tm");
+    when(metaData.getColumnLabel(4)).thenReturn("ext_uuid");
+    when(rs.getObject(1)).thenReturn(1L);
+    when(rs.getObject(2)).thenReturn(Timestamp.valueOf(expectedDateTime));
+    when(rs.getObject(3)).thenReturn(Time.valueOf(expectedTime));
+    when(rs.getObject(4)).thenReturn(expectedUuid.toString());
+    when(rs.wasNull()).thenReturn(false);
+
+    EntityWithNamedTemporalAndUuid result = mapper.mapRow(rs, 1);
+    assertEquals(expectedDateTime, result.getUpdatedAt());
+    assertEquals(expectedTime, result.getStartTime());
+    assertEquals(expectedUuid, result.getExternalId());
+
+    // Also verify Date -> LocalDateTime, Timestamp -> LocalTime, and direct pass-throughs
+    when(rs.getObject(2)).thenReturn(java.sql.Date.valueOf("2026-06-15"));
+    when(rs.getObject(3)).thenReturn(Timestamp.valueOf(expectedDateTime));
+    when(rs.getObject(4)).thenReturn(expectedUuid);
+
+    EntityWithNamedTemporalAndUuid fromDateAndTimestamp = mapper.mapRow(rs, 2);
+    assertEquals(LocalDate.of(2026, 6, 15).atStartOfDay(), fromDateAndTimestamp.getUpdatedAt());
+    assertEquals(LocalTime.of(14, 30, 0), fromDateAndTimestamp.getStartTime());
+    assertEquals(expectedUuid, fromDateAndTimestamp.getExternalId());
+
+    when(rs.getObject(2)).thenReturn(expectedDateTime);
+    when(rs.getObject(3)).thenReturn(expectedTime);
+
+    EntityWithNamedTemporalAndUuid direct = mapper.mapRow(rs, 3);
+    assertEquals(expectedDateTime, direct.getUpdatedAt());
+    assertEquals(expectedTime, direct.getStartTime());
+  }
+
+  @PrimaryKey("id")
+  static class EntityWithNamedTemporalAndUuid extends Model {
+    private LocalDateTime updatedAt;
+    private LocalTime startTime;
+    private UUID externalId;
+
+    @Named("updated_ts")
+    public LocalDateTime getUpdatedAt() {
+      return updatedAt;
+    }
+
+    public void setUpdatedAt(LocalDateTime updatedAt) {
+      this.updatedAt = updatedAt;
+    }
+
+    @Named("start_tm")
+    public LocalTime getStartTime() {
+      return startTime;
+    }
+
+    public void setStartTime(LocalTime startTime) {
+      this.startTime = startTime;
+    }
+
+    @Named("ext_uuid")
+    public UUID getExternalId() {
+      return externalId;
+    }
+
+    public void setExternalId(UUID externalId) {
+      this.externalId = externalId;
+    }
   }
 
   // Test entity classes

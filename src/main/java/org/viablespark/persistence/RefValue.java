@@ -46,7 +46,9 @@ public class RefValue implements Serializable {
    * repeating the persistence column name declared by {@code @Ref(value = "...")}.
    */
   public static RefValue ofId(Object referenceValue, String label) {
-    return new RefValue(label, Pair.of(null, referenceValue));
+    return referenceValue == null
+        ? new RefValue(label, null)
+        : new RefValue(label, Pair.of(null, referenceValue));
   }
 
   public String getValue() {
@@ -87,23 +89,21 @@ public class RefValue implements Serializable {
   }
 
   public <T> T referenceValue(Class<T> type) {
-    if (ref == null) {
-      return null;
-    }
-    return Key.of(ref.getKey(), ref.getValue()).value(ref.getKey(), type);
-  }
-
-  /** Returns the foreign-key value as a {@link Long}, or {@code null} if unset. */
-  public Long asLong() {
+    Objects.requireNonNull(type, "Target type must not be null");
     Object id = referenceValue();
     if (id == null) {
       return null;
     }
-    if (id instanceof Long) {
-      return (Long) id;
+    if (!type.isInstance(id)) {
+      throw new IllegalArgumentException(
+          "Reference value contains " + id.getClass().getName() + ", not " + type.getName());
     }
-    throw new IllegalStateException(
-        "Reference value is " + id.getClass().getSimpleName() + ", not Long");
+    return type.cast(id);
+  }
+
+  /** Returns the foreign-key value as a {@link Long}, or {@code null} if unset. */
+  public Long asLong() {
+    return referenceValue(Long.class);
   }
 
   /** Returns the foreign-key value as a {@link UUID}, or {@code null} if unset. */
@@ -121,15 +121,13 @@ public class RefValue implements Serializable {
     if (this == o) return true;
     if (o == null || getClass() != o.getClass()) return false;
     RefValue refValue = (RefValue) o;
-    if (!Objects.equals(value, refValue.value)) {
-      return false;
-    }
-    return Objects.equals(ref, refValue.ref);
+    return Objects.equals(value, refValue.value)
+        && Objects.equals(referenceValue(), refValue.referenceValue());
   }
 
   @Override
   public int hashCode() {
-    return Objects.hash(value, ref);
+    return Objects.hash(value, referenceValue());
   }
 
   @Override

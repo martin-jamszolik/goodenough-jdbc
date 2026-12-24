@@ -11,8 +11,8 @@ for coverage percentages, or download its `jacoco-report` artifact for the repor
 
 ## Installation
 
-The `1.x-java-11` line (`1.8.0`) targets **Java 11 and Spring Framework 5.3** with full API parity
-with `4.0.0` on `main`. Spring JDBC is declared as an API dependency because its types are part of
+The `1.x-java-11` line (`1.8.1`) targets **Java 11 and Spring Framework 5.3** with full API parity
+with `4.0.1` on `main`. Spring JDBC is declared as an API dependency because its types are part of
 the public repository and mapper contracts. It is not shaded or bundled into the library.
 
 GitHub Packages requires authentication, including for public packages. Configure Gradle:
@@ -30,7 +30,7 @@ repositories {
 }
 
 dependencies {
-    implementation("org.viablespark:goodenough-jdbc:1.8.0")
+    implementation("org.viablespark:goodenough-jdbc:1.8.1")
     runtimeOnly("org.postgresql:postgresql:YOUR_DRIVER_VERSION") // Choose your JDBC driver
 }
 ```
@@ -71,7 +71,7 @@ For Maven, configure a `github` server in `~/.m2/settings.xml`, then add:
 <dependency>
   <groupId>org.viablespark</groupId>
   <artifactId>goodenough-jdbc</artifactId>
-  <version>1.8.0</version>
+  <version>1.8.1</version>
 </dependency>
 ```
 
@@ -199,18 +199,19 @@ Optional<Proposal> proposal = repository.queryOne(
     Proposal.class
 );
 
-// Use raw SQL when needed
+// Use explicit SQL statements with Spring RowMapper<T>
 List<Proposal> rawResults = repository.query(
-    SqlQuery.raw("SELECT * FROM est_proposal WHERE dist > ?", 10),
+    SqlQuery.statement("SELECT * FROM est_proposal WHERE dist > ?", 10),
     new ProposalMapper()
 );
 
-// Read DTO projections (or Kotlin data classes) directly
-List<ContractorSummary> summaries = repository.queryProjection(
+// Entity-free read/reporting queries via JdbcQueries (superclass of BaseRepository)
+var queries = new JdbcQueries(new JdbcTemplate(dataSource));
+List<ContractorSummary> summaries = queries.queryProjection(
     new SqlQuery()
         .selectColumns("sc_key as id", "sc_name as name")
         .from("contractor")
-        .where("sc_key IN (?, ?)", 1L, 2L)
+        .whereIn("sc_key", List.of(1L, 2L))
         .orderBy("sc_key"),
     ContractorSummary.class
 );
@@ -230,9 +231,9 @@ var proposals = proposalRepository.queryEntity(
 
 RelationLoader.attachOneToMany(
     proposals,
-    ids -> proposalTaskRepository.query(
-        SqlQuery.statement("SELECT * FROM proposal_task WHERE pr_key IN (?, ?)", ids.get(0), ids.get(1)),
-        PersistableRowMapper.of(ProposalTask.class)
+    ids -> proposalTaskRepository.queryEntity(
+        new SqlQuery().whereIn("pr_key", ids),
+        ProposalTask.class
     ),
     proposal -> proposal.getRefs().primaryKey().getValue(),
     proposalTask -> proposalTask.getProposal().getRefs().primaryKey().getValue(),
@@ -385,20 +386,21 @@ var results = repository.query(
 **Advanced Example:**  
 See the [ProposalMapper](src/test/java/org/viablespark/persistence/ProposalMapper.java) for a detailed example of custom mapping.
 
-## Upgrading from 1.7.x to 1.8.0 (4.0 parity on Java 11 / Spring 5.3)
+## Upgrading from 1.7.x to 1.8.x (4.0 parity on Java 11 / Spring 5.3)
 
-This release brings full `3.0` + `4.0` feature parity to Java 11 / Spring 5.3, **including the breaking `RowMapper<T>` refactor from `4.0.0`**:
+This release line brings full `3.0` + `4.0` feature parity to Java 11 / Spring 5.3, **including the breaking `RowMapper<T>` refactor from `4.0.0`**:
 
 - `PersistableMapper<T>` and the internal `SqlRowSet` proxy wrapper have been removed.
 - `BaseRepository.query`, `queryRows`, and `queryRow` now accept Spring's standard `org.springframework.jdbc.core.RowMapper<T>` backed directly by `ResultSet` (unlocking `getObject(col, LocalDate.class)`, `LocalDateTime.class`, `UUID.class`, etc., without proxy overhead).
 - `PersistableRowMapper<E>` implements `RowMapper<E>` directly (`public E mapRow(ResultSet rs, int rowNum) throws SQLException`). For nested Java lambdas that cannot declare checked exceptions (such as `Map.computeIfAbsent`), use `mapRowUnchecked(rs, rowNum)`, which translates `SQLException` to Spring's `UncategorizedSQLException`.
 - `BaseRepository<E>` now extends `JdbcQueries`, which can also be used or subclassed directly for read-only, cross-table, or reporting repositories with no primary entity.
-- `SqlQuery` adds `whereIn`, `andWhereIn`, and `orWhereIn` for dynamic `IN (?, ...)` filters (empty collections safely render `1 = 0`).
-- Added opt-in, zero-runtime-dependency Jackson mix-ins (`org.viablespark.persistence.jackson.PersistableJsonMixIn` and `KeyJsonMixIn`, using `compileOnly` `jackson-annotations` shared by Jackson 2 and Jackson 3) to keep `refs` intact for round-trips while hiding throwing/derived getters and fixing non-numeric `Key` deserialization. Default behavior is unchanged unless registered.
+- `SqlQuery` adds `whereIn`, `andWhereIn`, `orWhereIn`, and `conditionIn` for dynamic `IN (?, ...)` filters (empty collections safely render `1 = 0`).
+- `RefValue` adds column-free `ofId(id)` / `ofId(id, label)` factories and `asLong()` / `asUuid()` / `asString()` accessors, and `@Ref.label` is now optional.
+- Added opt-in, zero-runtime-dependency Jackson mix-ins (`PersistableJsonMixIn`, `KeyJsonMixIn`, and `RefValueJsonMixIn` in `org.viablespark.persistence.jackson`, using `compileOnly` `jackson-annotations`). Default behavior is unchanged unless registered.
 
 ## Notes on Java Compatibility
 
-This branch (`1.x-java-11`) maintains **Java 11 / Spring 5.3** compatibility with `4.0.0` API parity (built with Gradle `8.14.3`). For Java 17+ / Spring 6+, see `main` (`4.0.0`).
+This branch (`1.x-java-11`) maintains **Java 11 / Spring 5.3** compatibility with `4.0.1` API parity (built with Gradle `8.14.3`). For Java 17+ / Spring 6+, see `main` (`4.0.1`).
 
 We test the library with Kotlin for compatibility with data classes and common JSON marshallers for easy exposure over REST controllers/endpoints.
 
