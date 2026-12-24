@@ -202,12 +202,18 @@ class SchemaValidatorTest {
   }
 
   @Test
+  void allowsRefValueWithoutLabel() {
+    assertDoesNotThrow(
+        () -> SchemaValidator.assertMappings(database, RefValueWithoutLabelEntity.class));
+  }
+
+  @Test
   void reportsInvalidRefValueConfiguration() {
     IllegalStateException thrown =
         assertThrows(
             IllegalStateException.class,
             () -> SchemaValidator.assertMappings(database, InvalidRefValueEntity.class));
-    assertTrue(thrown.getMessage().contains("requires both value and label"));
+    assertTrue(thrown.getMessage().contains("requires a value attribute"));
   }
 
   @Test
@@ -328,8 +334,19 @@ class SchemaValidatorTest {
 
   @Named("note")
   @PrimaryKey("n_key")
-  static class InvalidRefValueEntity extends Model {
+  static class RefValueWithoutLabelEntity extends Model {
     @Ref(value = "progress_id")
+    public RefValue getProgress() {
+      return null;
+    }
+
+    public void setProgress(RefValue progress) {}
+  }
+
+  @Named("note")
+  @PrimaryKey("n_key")
+  static class InvalidRefValueEntity extends Model {
+    @Ref(label = "joined_progress_label")
     public RefValue getProgress() {
       return null;
     }

@@ -441,16 +441,15 @@ private RefValue supplierRef;
 
 `RefValue` is a first-class FK value, not a loaded related entity:
 - `@Ref.value` is the sole persistence column. Insert/update bind `referenceValue()` (the FK),
-  never `getValue()` (the display label). The column name carried inside the reference does not
-  override the annotation.
+  never `getValue()` (the display label). Prefer `RefValue.ofId(id)` / `RefValue.ofId(id, label)`
+  so callers do not repeat the SQL column name, and `asLong()` / `asUuid()` / `asString()` to read
+  the FK back cleanly.
 - Generated base-table reads select the FK only. A non-null FK produces a usable `RefValue` even
   without the label column; `getValue()` is then null. An explicit joined query mapped with
   `PersistableRowMapper` can supply the configured label column/alias. A SQL NULL FK maps to a null
   property.
-- Both annotation attributes (`value` and `label`) must be nonblank for row mapping, even though
-  the label column may be absent from the result set. `SchemaValidator` rejects exactly one blank
-  attribute, but currently accepts both blank; it does not fully enforce this row-mapping
-  requirement.
+- `@Ref.value` must be nonblank for row mapping; `@Ref.label` is optional and skipped when blank.
+  `SchemaValidator` enforces the same rule (rejecting blank `value` when `label` is specified).
 - A null reference (or a reference with no FK value) writes SQL NULL when that property is included
   in the write; the database still enforces nullability.
 - Labels never trigger joins, cascades, or writes to the referenced table. Saving an unchanged
@@ -492,6 +491,16 @@ No read-before-write or automatic refresh occurs. Independent narrow entities ca
 slices; subclasses still inherit all mapped properties.
 Consumers own authorization, tenancy, concurrency and transactions.
 See [partial writes](docs/partial-writes.md) for semantics and verification.
+
+## JSON / REST API Boundary Convention
+
+Keep **write models** (`Model` / `Persistable` entities) separate from **API response models**:
+- Return Java `record`s or Kotlin `data class`es via `queryProjection(...)` / `JdbcQueries` from
+  controllers. They serialize cleanly with Jackson/Kotlin with zero persistence metadata leaks.
+- Avoid returning `Model` entities directly from JSON endpoints without a DTO or Jackson mix-in:
+  `Persistable` exposes `getRefs()`, `isNew()`, `getIdentifier()`, and `getId()` (which throws
+  `IllegalStateException` for UUID/String keys), and `RefValue` serializes its internal `value`/`ref`
+  fields including the SQL column name.
 
 ## Error Handling
 ```java

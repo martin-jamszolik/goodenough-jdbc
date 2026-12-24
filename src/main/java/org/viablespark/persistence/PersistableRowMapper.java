@@ -216,10 +216,10 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
       var ref = WithSql.getAnnotation(m, entity.getClass(), Ref.class).orElseThrow();
 
       if (foreignType.equals(RefValue.class)) {
-        if (ref.value().isBlank() || ref.label().isBlank()) {
+        if (ref.value().isBlank()) {
           throw new IllegalArgumentException(
               String.format(
-                  "@Ref on %s.%s requires both value and label when used with RefValue",
+                  "@Ref on %s.%s requires a nonblank value attribute when used with RefValue",
                   entity.getClass().getSimpleName(), m.getName()));
         }
 
@@ -229,13 +229,16 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
                 ref.value(),
                 String.format(
                     "@Ref mapping for %s.%s", entity.getClass().getSimpleName(), m.getName()));
-        int labelIdx = columnIndex(rs, ref.label());
         Object value = rs.getObject(valueIdx);
         if (value == null) {
           invokeSetter(entity, m, null);
           continue;
         }
-        String labelValue = labelIdx > 0 ? rs.getString(labelIdx) : null;
+        String labelValue = null;
+        if (!ref.label().isBlank()) {
+          int labelIdx = columnIndex(rs, ref.label());
+          labelValue = labelIdx > 0 ? rs.getString(labelIdx) : null;
+        }
         var fkValue = new RefValue(labelValue, Pair.of(ref.value(), value));
         invokeSetter(entity, m, fkValue);
 

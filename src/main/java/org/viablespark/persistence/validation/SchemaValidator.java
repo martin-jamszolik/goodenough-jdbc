@@ -149,10 +149,10 @@ public final class SchemaValidator {
           if (hasValue || hasLabel) {
             validateSetter(entityClass, method, failures);
           }
-          if (hasValue != hasLabel) {
+          if (!hasValue && hasLabel) {
             failures.add(
                 String.format(
-                    "- @Ref on %s.%s using RefValue requires both value and label attributes",
+                    "- @Ref on %s.%s using RefValue requires a value attribute",
                     entityClass.getName(), method.getName()));
           }
           if (hasValue) {

@@ -15,6 +15,7 @@ package org.viablespark.persistence;
 
 import java.io.Serializable;
 import java.util.Objects;
+import java.util.UUID;
 
 public class RefValue implements Serializable {
   private static final long serialVersionUID = 1L;
@@ -30,6 +31,22 @@ public class RefValue implements Serializable {
 
   public static RefValue of(String value, String column, Object referenceValue) {
     return new RefValue(value, Pair.of(column, referenceValue));
+  }
+
+  /**
+   * Creates a reference carrying only the foreign-key value. The persistence column comes from the
+   * entity's {@code @Ref(value = "...")} annotation.
+   */
+  public static RefValue ofId(Object referenceValue) {
+    return ofId(referenceValue, null);
+  }
+
+  /**
+   * Creates a reference carrying the foreign-key value and an optional display label, without
+   * repeating the persistence column name declared by {@code @Ref(value = "...")}.
+   */
+  public static RefValue ofId(Object referenceValue, String label) {
+    return new RefValue(label, Pair.of(null, referenceValue));
   }
 
   public String getValue() {
@@ -76,6 +93,29 @@ public class RefValue implements Serializable {
     return Key.of(ref.getKey(), ref.getValue()).value(ref.getKey(), type);
   }
 
+  /** Returns the foreign-key value as a {@link Long}, or {@code null} if unset. */
+  public Long asLong() {
+    Object id = referenceValue();
+    if (id == null) {
+      return null;
+    }
+    if (id instanceof Long value) {
+      return value;
+    }
+    throw new IllegalStateException(
+        "Reference value is " + id.getClass().getSimpleName() + ", not Long");
+  }
+
+  /** Returns the foreign-key value as a {@link UUID}, or {@code null} if unset. */
+  public UUID asUuid() {
+    return referenceValue(UUID.class);
+  }
+
+  /** Returns the foreign-key value as a {@link String}, or {@code null} if unset. */
+  public String asString() {
+    return referenceValue(String.class);
+  }
+
   @Override
   public boolean equals(Object o) {
     if (this == o) return true;
@@ -90,5 +130,10 @@ public class RefValue implements Serializable {
   @Override
   public int hashCode() {
     return Objects.hash(value, ref);
+  }
+
+  @Override
+  public String toString() {
+    return "RefValue{id=" + referenceValue() + ", label=" + value + '}';
   }
 }
