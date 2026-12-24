@@ -10,8 +10,10 @@ Spring `RowMapper<T>` integration over real `ResultSet`s, explicit relation load
 **Version check first.** This file describes **4.1.0**. If the project pins another version, read
 `https://raw.githubusercontent.com/martin-jamszolik/goodenough-jdbc/v<version>/llm.md` instead.
 Added in 4.1.0: `findById`, `deleteById`, `updateWhere`, `deleteWhere`, `executeUpdate`, `@Version`,
-`scope`, `groupBy`, `having`, simple-type projections, `@Ref("column")` on entity references, and the
-`get`/`queryEntity`/`queryOne`/`count`/`exists` overloads without a `Class` argument.
+`Page`/`Slice` (`queryPage`, `querySlice`), `SqlQuery` `scope`/`groupBy`/`having`/`copy`/`forCount`/
+`withoutPaging`/`withLimit`/`withPaging`/`withKeyOrder`, simple-type projections, `@Ref("column")`
+on entity references, and the `get`/`queryEntity`/`queryOne`/`count`/`exists` overloads without a
+`Class` argument.
 
 ## Mandatory Decision Rule (read before writing any SQL)
 
@@ -28,6 +30,8 @@ because `protected final JdbcTemplate jdbc` is in scope. Follow this routing tab
 | Concurrent edits (lost-update protection) | `@Version` property + `save()` / `updateFields()` / `delete()` | Hand-written `AND revision = ?` |
 | Single-table read by PK | `findById(id)`; composite: `get(Key.of(...).add(...))` | `jdbc.queryForObject(...)` |
 | Single-table filtered read / count | `queryEntity(new SqlQuery().where(...))`, `queryOne(...)`, `count(...)` | `jdbc.query(...)` |
+| Paged list with total count (1 trip) | `queryPage(filter, limit, offset)` (entity) or `queryPage(statement, Dto.class, limit, offset)` (projection with `total_count`) | Two queries (`count` + `queryEntity`), or adding a `totalCount` field to the DTO |
+| "Next" / infinite-scroll / keyset page (no total) | `querySlice(query, limit)` (entity or projection) | Manual `limit(n + 1)` + trimming |
 | Dynamic `IN (...)` filter | `new SqlQuery().whereIn("col", ids)` / `andWhereIn` / `orWhereIn` / `conditionIn` | Hand-built `"?,?,?"` strings |
 | DTO / record / Kotlin `data class` read (including JOINs) | `queryProjection(SqlQuery.statement(...), Dto.class)` / `queryProjectionOne(...)` | `jdbc.query(sql, (rs, i) -> new Dto(...))` |
 | One value or one column (`String`, `Long`, enum, date) | `queryProjectionOne(SqlQuery.statement(...), Long.class)` / `queryProjection(...)` | `jdbc.queryForObject(...)` |
@@ -84,14 +88,42 @@ List<OrderSummary> rows = orderRepository.queryProjection(
   Filter with `WHERE EXISTS (...)`, or use a full statement.
 - **Never bind `refs` from an untrusted request body into `save`/`delete`.** It selects the row.
 
-### Common 3.x → 4.0 confusions
-- `PersistableMapper<T>` and `SqlRowSet` wrapping were **removed in 4.0**. Use Spring's standard
-  `org.springframework.jdbc.core.RowMapper<T>` directly over `java.sql.ResultSet` (including
-  `rs.getObject("col", LocalDate.class)`, `LocalDateTime.class`, `UUID.class`, etc.).
-- `SqlQuery.raw(...)` is **legacy** — never emit it in new code. Use `SqlQuery.fragment(...)` for
+### Common 3.x / 4.0 → 4.1.0 porting gotchas
+- **From 3.x:** `PersistableMapper<T>` and `SqlRowSet` wrapping were **removed in 4.0**. Use
+  Spring's standard `org.springframework.jdbc.core.RowMapper<T>` directly over `java.sql.ResultSet`
+  (including `rs.getObject("col", LocalDate.class)`, `LocalDateTime.class`, `UUID.class`, etc.).
+- **Legacy `SqlQuery.raw(...)`:** Never emit it in new code. Use `SqlQuery.fragment(...)` for
   entity methods and `SqlQuery.statement(...)` for projections/custom `RowMapper` methods.
-- Do **not** instantiate `DataClassRowMapper` or `GeneratedKeyHolder` manually — `queryProjection`
-  and `save()` already manage them.
+- **No manual `DataClassRowMapper` / `GeneratedKeyHolder`:** `queryProjection` and `save()` already
+  manage them (and `queryProjection` maps records/immutable data classes ~29× faster than Spring's
+  `DataClassRowMapper`).
+- **Porting paginated queries to `queryPage` / `querySlice`:**
+  - Strip any trailing `LIMIT`/`OFFSET` from raw SQL—`queryPage` and `querySlice` append their own
+    and a duplicate `LIMIT` will fail.
+  - For raw `querySlice` on MySQL/MariaDB, do not end raw SQL with `OFFSET n` (appending `LIMIT`
+    after `OFFSET` is invalid); use a keyset `WHERE` or a composed `SqlQuery` with `.offset(n)`.
+  - For large ungrouped projection pages, prefer a scalar subquery
+    `(SELECT COUNT(*) FROM ... WHERE ...) AS total_count` over `COUNT(*) OVER()` (up to 10× faster
+    on MariaDB 10.2 / 3× on Postgres). Keep `COUNT(*) OVER()` for `GROUP BY` pages.
+  - Delete any synthetic `totalCount` field from DTOs/entities; `queryPage` reads `total_count`
+    directly from the `ResultSet`.
+  - `Page` and `Slice` intentionally omit `isEmpty()` so Jackson 2/3 round-trips cleanly—use
+    `page.items().isEmpty()`.
+  - `BaseRepository.queryPage` and `querySlice` have no `Class<E>` overload; generic repository
+    superclasses must pass `super(jdbc, entityClass)`.
+- **Stricter 4.1.0 rejections when upgrading existing apps:**
+  - Bare `@Ref` colliding with `@PrimaryKey("id")` now throws—add `@Named("fk_col")` or `@Ref("fk_col")`.
+  - `SchemaValidator` now scopes to the connection's current schema (`@Named("schema.table")` for
+    others) and rejects duplicate writable mappings to the same column.
+  - `count(SqlQuery)` rejects `orderBy`, `limit`, `offset`, `groupBy`, `having`, and trailing
+    `clause(...)`—call `count(query.forCount())`, or use a statement for grouped counts.
+  - `save()` throws `IllegalStateException` directly (not wrapped in `RuntimeException`) on 0
+    affected rows, and `OptimisticLockingFailureException` when `@Version` is stale.
+  - Enums bind via `Enum.name()`. On PostgreSQL native `ENUM` columns without
+    `stringtype=unspecified`, cast explicitly (`?::my_enum`).
+  - Direct `jdbc.update(...)` / `jdbc.query(...)` escape hatches on MariaDB still pay an extra round
+    trip on `null` unless `spring.jdbc.getParameterType.ignore=true` is set in classpath-root
+    `spring.properties` (not `application.properties`).
 
 ---
 
@@ -356,9 +388,11 @@ Custom-row and projection operations (`query`, `queryRows`, `queryRow`, `queryPr
 
 ## Projection Reads
 
-Projection helpers use Spring's `DataClassRowMapper`, so aliases must match constructor parameter
-names or bean property names. Simple types (`String`, `Long`, `BigDecimal`, dates, enums) read the
-single selected column.
+Projection helpers map Java `record`s and immutable Kotlin data classes once-per-query with the same
+naming and conversion rules as Spring's `DataClassRowMapper` (without its per-row exception overhead),
+fall back to `DataClassRowMapper` for mutable beans, and use `SingleColumnRowMapper` for simple
+types (`String`, `Long`, `BigDecimal`, dates, enums). Aliases must match constructor parameter or
+bean property names.
 
 ```java
 record MySummary(Long id, String name) {}

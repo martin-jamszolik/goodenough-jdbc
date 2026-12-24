@@ -160,7 +160,7 @@ Key Annotations:
   defaults to the referenced entity's key name. If both tables call their key `id`, name the column:
   `@Ref @Named("customer_id")`.
 - **`@Version`**: Rejects stale updates and deletes using a numeric counter column.
-- **`@Skip`**: Ignore a column(field) or a list, so you can seperate to another Repository.
+- **`@Skip`**: Ignore a column (field) or a list, so you can separate it to another repository.
 
 Entity mappings include inherited getters and field annotations. The nearest `@Named` and
 `@PrimaryKey` declarations in the class hierarchy define the table and key, while properties from
@@ -196,29 +196,27 @@ The `BaseRepository` class simplifies CRUD operations:
 
 - **`save`**, **`updateFields`**, **`delete`**, **`deleteById`** for single rows.
 - **`updateWhere`**, **`deleteWhere`**, and **`executeUpdate`** for conditional and custom writes.
-- **`findById`**, **`get`**, and **`queryEntity`** for entity reads.
+- **`findById`**, **`get`**, **`queryEntity`**, **`queryPage`**, and **`querySlice`** for entity reads and paging.
 - **`insertAll`**, **`updateAll`**, **`deleteAll`**, **`saveAll`** for batch-oriented workflows.
-- **`queryOne`**, **`exists`**, **`count`**, **`queryRows`**, **`queryRow`**, **`queryProjection`**, and **`queryProjectionOne`** for common repository reads.
+- **`queryOne`**, **`exists`**, **`count`**, **`queryRows`**, **`queryRow`**, **`queryProjection`**, **`queryProjectionOne`**, and **`JdbcQueries.queryPage` / `querySlice`** for common repository reads.
 - Extend `BaseRepository` to define custom, high performance queries and composite operations.
 
 Example:
 
 ```java
-var repository = new BaseRepository<>(new JdbcTemplate(dataSource)) {};
+var repository = new BaseRepository<Proposal>(new JdbcTemplate(dataSource)) {};
 
 // Fetch a unique entity by key
 var result = repository.findById(1L);
 
 // Query entities with custom conditions using SqlQuery DSL
 List<Proposal> results = repository.queryEntity(
-    new SqlQuery().where("dist >= ?", 10), 
-    Proposal.class
+    new SqlQuery().where("dist >= ?", 10)
 );
 
 // Query a single entity safely
 Optional<Proposal> proposal = repository.queryOne(
-    new SqlQuery().where("pr_key = ?", 1L),
-    Proposal.class
+    new SqlQuery().where("pr_key = ?", 1L)
 );
 
 // Use explicit SQL statements with Spring RowMapper<T>
@@ -305,14 +303,16 @@ SqlQuery.statement(
 Key Methods:
 
 - **`where()`**, **`andWhere()`**, **`orWhere()`**: Build WHERE conditions with parameter binding
+- **`whereIn()`**, **`andWhereIn()`**, **`orWhereIn()`**, **`conditionIn()`**: Dynamic `IN (?, ...)` filters (empty collections render `1 = 0`)
 - **`scope()`**: Add a mandatory condition that `orWhere()` cannot bypass
 - **`groupBy()`**, **`having()`**: Group and filter aggregates
 - **`selectColumns()`**, **`selectDistinct()`**: Specify columns to retrieve
 - **`from()`**, **`join()`**: Define table expressions and joins
 - **`orderBy()`**: Sort results by column or expression
 - **`limit()`**, **`offset()`**, **`paginate()`**: Control result pagination
+- **`copy()`**, **`withoutPaging()`**, **`forCount()`**: Branch a mutable `SqlQuery` safely without mutating the original
 - **`SqlQuery.statement()`**: Use a complete SQL statement for projections and custom rows
-- **`SqlQuery.fragment()`**: Use a raw query fragment with `queryEntity`, `queryOne`, or `count`
+- **`SqlQuery.fragment()`**: Use a raw query fragment with `queryEntity`, `queryOne`, `queryPage`, `querySlice`, or `count`
 
 Legacy `SqlQuery.raw()` works in either context for compatibility. Prefer `statement()` and
 `fragment()` in new code so context mistakes are rejected before execution.
@@ -414,7 +414,43 @@ See the [ProposalMapper](src/test/java/org/viablespark/persistence/ProposalMappe
 
 ## Upgrading
 
-See the [changelog](CHANGELOG.md) for 4.1.0, which rejects some mappings that were silently wrong.
+See the [changelog](CHANGELOG.md) for the full 4.1.0 list.
+
+### Porting to 4.1.0 — Gotchas to Check
+
+- **Ambiguous `@Ref` now throws instead of overwriting your primary key.** If both entities use
+  `@PrimaryKey("id")`, a bare `@Ref Customer customer` now fails fast. Name the foreign-key column:
+  `@Ref @Named("customer_id")` or `@Ref("customer_id")`.
+- **`SchemaValidator` is stricter.** It now resolves tables in the connection's current schema
+  (qualify cross-schema tables with `@Named("schema.table")`) and rejects two writable properties
+  mapped to the same column (for example, a scalar `customerId` alongside `@Ref Customer customer`).
+- **`count(SqlQuery)` rejects `orderBy`, `limit`, `offset`, `groupBy`, `having`, and trailing
+  `clause(...)`.** Call `count(query.forCount())` to strip sorting and paging, or use `queryPage`
+  for a single-trip page + total. Grouped counts need their own `SqlQuery.statement(...)`.
+- **`queryPage` and `querySlice` append `LIMIT`/`OFFSET` themselves—even on raw SQL.** When porting
+  hand-written paginated queries, remove any trailing `LIMIT`/`OFFSET` from the SQL string or the
+  database will reject the duplicate `LIMIT`. For raw `querySlice` on MySQL/MariaDB, use a keyset
+  `WHERE` (or a composed `SqlQuery` with `.offset(...)`) rather than a raw trailing `OFFSET`.
+- **Use a scalar subquery for large ungrouped projection pages, not `COUNT(*) OVER()`.** On 256k
+  rows, `(SELECT COUNT(*) FROM ... WHERE ...) AS total_count` is ~10× faster on MariaDB 10.2 and
+  ~3× faster on PostgreSQL than `COUNT(*) OVER()` (see [Performance](docs/performance.md#pages-with-a-total)).
+  Reserve `COUNT(*) OVER()` for `GROUP BY` pages. You can also drop any synthetic `totalCount` field
+  from your DTOs/entities—`queryPage` extracts `total_count` directly from the `ResultSet`.
+- **`Page` and `Slice` are Jackson-safe records** with no `isEmpty()` getter (use
+  `page.items().isEmpty()` so Jackson does not serialize a synthetic `"empty"` field).
+- **`save()` throws `IllegalStateException` directly** (no longer wrapped in a plain
+  `RuntimeException`) when an unversioned update affects 0 rows, and
+  `OptimisticLockingFailureException` when a `@Version` is stale.
+- **Enums are bound by `name()`.** If you use native PostgreSQL `ENUM` columns without
+  `stringtype=unspecified`, cast the parameter (`?::my_enum`) or keep an explicit conversion.
+- **Generic repository superclasses:** Class-free methods (`findById`, `queryPage`, `querySlice`,
+  etc.) infer the entity class from the concrete subclass declaration. If your app has an
+  instantiated generic repository (`new AppRepo<Order>(jdbc)`), pass the class to
+  `super(jdbc, entityClass)`.
+- **MariaDB `null` round trips in remaining raw `JdbcTemplate` calls:** `goodenough-jdbc` methods
+  avoid the extra server prepare automatically, but direct `jdbc.update(...)` / `jdbc.query(...)`
+  escape hatches still need `spring.jdbc.getParameterType.ignore=true` in classpath-root
+  `spring.properties` (not `application.properties`).
 
 ### From 3.x to 4.0
 

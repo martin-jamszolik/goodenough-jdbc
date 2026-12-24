@@ -35,6 +35,8 @@ Repo-local instructions for coding agents in `goodenough-jdbc` (4.x).
 ## Fast Recall
 If a task mentions:
 - `repository` or `query`: follow the mandatory routing table and query patterns in `llm.md`.
-- `mapping` or `entity`: follow the annotation, `@Write`, `@Ref`, and key rules in `llm.md`.
+- `paging` or `page` or `slice`: use `queryPage` / `querySlice`; never write `LIMIT`/`OFFSET` inside raw SQL passed to them, and use a scalar subquery `(SELECT COUNT(*) ...) AS total_count` (not `COUNT(*) OVER()`) for large ungrouped projection pages.
+- `mapping` or `entity`: follow the annotation, `@Write`, `@Ref`, `@Version`, and key rules in `llm.md`.
 - `joins` or `relations`: use Spring `RowMapper<T>` with `ResultSet` or `RelationLoader` + `whereIn`.
 - `schema drift`: run or update `SchemaValidator` checks.
+- `upgrading` or `porting`: check the 4.1.0 porting gotchas in `llm.md` and `CHANGELOG.md`.
