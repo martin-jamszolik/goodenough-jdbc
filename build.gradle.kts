@@ -22,7 +22,12 @@ plugins {
     id("com.diffplug.spotless") version "6.25.0"
 }
 
+// Overridable so CI can run the suite against other supported runtimes, for example
+// ./gradlew test -PtestJavaVersion=25 -PtestSpringVersion=7.0.1
+val testJavaVersion = providers.gradleProperty("testJavaVersion").getOrElse("17").toInt()
+val testSpringVersion = providers.gradleProperty("testSpringVersion")
 val springFrameworkVersion = "6.2.12"
+val mariadbDriverVersion = providers.gradleProperty("mariadbDriverVersion").getOrElse("3.5.9")
 val slf4jVersion = "2.0.17"
 val junitVersion = "5.10.3"
 
@@ -105,13 +110,26 @@ spotless {
 }
 
 tasks.named("check") {
-    dependsOn("spotlessCheck", "jacocoTestCoverageVerification", "compileIntegrationTestJava")
+    dependsOn("spotlessCheck", "jacocoTestCoverageVerification", "compileIntegrationTestJava", "compilePerformanceJava")
 }
 
 
 
 tasks.getByName<Test>("test") {
     useJUnitPlatform()
+    javaLauncher.set(
+        javaToolchains.launcherFor { languageVersion.set(JavaLanguageVersion.of(testJavaVersion)) }
+    )
+}
+
+// Only the test runtime moves: classes stay compiled against the Spring 6 baseline, which proves
+// binary compatibility rather than source compatibility.
+if (testSpringVersion.isPresent) {
+    configurations.named("testRuntimeClasspath") {
+        resolutionStrategy.eachDependency {
+            if (requested.group == "org.springframework") useVersion(testSpringVersion.get())
+        }
+    }
 }
 
 // Live-database integration tests: consumer-style repositories (e.g. demo) proven
@@ -134,7 +152,8 @@ configurations.named("integrationTestRuntimeOnly") {
 }
 
 dependencies {
-    "integrationTestImplementation"("org.mariadb.jdbc:mariadb-java-client:3.5.3")
+    "integrationTestImplementation"("org.mariadb.jdbc:mariadb-java-client:$mariadbDriverVersion")
+    "integrationTestImplementation"("org.junit.jupiter:junit-jupiter-params")
 }
 
 tasks.register<Test>("integrationTest") {
@@ -144,6 +163,43 @@ tasks.register<Test>("integrationTest") {
     useJUnitPlatform()
     testClassesDirs = sourceSets["integrationTest"].output.classesDirs
     classpath = sourceSets["integrationTest"].runtimeClasspath
+}
+
+// Performance checks, not part of `check`; see docs/performance.md.
+//   ./gradlew roundTrips   network trips per call on MariaDB behind simulated latency (DEMO_JDBC_*)
+//   ./gradlew jmh          CPU cost compared with plain JdbcTemplate, on in-memory HSQLDB
+val jmhVersion = "1.37"
+
+sourceSets {
+    create("performance") {
+        compileClasspath += sourceSets["main"].output
+        runtimeClasspath += sourceSets["main"].output
+    }
+}
+
+configurations.named("performanceImplementation") {
+    extendsFrom(configurations.getByName("implementation"), configurations.getByName("api"))
+}
+
+dependencies {
+    "performanceImplementation"("org.openjdk.jmh:jmh-core:$jmhVersion")
+    "performanceAnnotationProcessor"("org.openjdk.jmh:jmh-generator-annprocess:$jmhVersion")
+    "performanceRuntimeOnly"("org.mariadb.jdbc:mariadb-java-client:$mariadbDriverVersion")
+    "performanceRuntimeOnly"("org.hsqldb:hsqldb:2.7.4")
+}
+
+tasks.register<JavaExec>("roundTrips") {
+    description = "Counts network round trips per repository call (requires DEMO_JDBC_* env vars)."
+    group = "verification"
+    classpath = sourceSets["performance"].runtimeClasspath
+    mainClass.set("org.viablespark.persistence.performance.RoundTripReport")
+}
+
+tasks.register<JavaExec>("jmh") {
+    description = "Measures CPU cost against plain JdbcTemplate; pass JMH options with --args."
+    group = "verification"
+    classpath = sourceSets["performance"].runtimeClasspath
+    mainClass.set("org.openjdk.jmh.Main")
 }
 
 tasks.jacocoTestReport {

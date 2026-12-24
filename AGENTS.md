@@ -10,11 +10,13 @@ Repo-local instructions for coding agents in `goodenough-jdbc` (4.x).
   entity reads, DTO projections, or `IN` filters — follow the routing table in `llm.md`.
 
 ## Agent Behavior
-- Prefer `BaseRepository` (`save`, `updateFields`, `delete`, `get`, `queryEntity`, `queryOne`,
-  `count`), `JdbcQueries` (superclass of `BaseRepository`, usable directly for read-only/cross-table
-  repositories via `queryProjection`, `queryProjectionOne`, `queryRows`, `queryRow`), `SqlQuery`
-  (`fragment`, `statement`, `whereIn`), `PersistableRowMapper` (Spring `RowMapper<E>`), and
-  `RelationLoader` over raw `JdbcTemplate` calls.
+- Prefer these over raw `JdbcTemplate` calls:
+  - `BaseRepository`: `save`, `updateFields`, `updateWhere`, `delete`, `findById`, `queryEntity`,
+    `queryOne`, `queryPage`, `querySlice`, `count`.
+  - `JdbcQueries`, its superclass, usable directly for read-only or cross-table repositories:
+    `queryProjection`, `queryProjectionOne`, `queryPage`, `querySlice`, `queryRows`, `queryRow`.
+  - `SqlQuery` (`fragment`, `statement`, `whereIn`), `PersistableRowMapper` (Spring `RowMapper<E>`),
+    and `RelationLoader`.
 - Never emit legacy `SqlQuery.raw(...)` or `SqlRowSet`-based mappers (`PersistableMapper` was
   removed in 4.0); use Spring's standard `RowMapper<T>` with `ResultSet`.
 - Inside nested Java lambdas that cannot throw checked `SQLException` (such as
@@ -33,6 +35,8 @@ Repo-local instructions for coding agents in `goodenough-jdbc` (4.x).
 ## Fast Recall
 If a task mentions:
 - `repository` or `query`: follow the mandatory routing table and query patterns in `llm.md`.
-- `mapping` or `entity`: follow the annotation, `@Write`, `@Ref`, and key rules in `llm.md`.
+- `paging` or `page` or `slice`: use `queryPage` / `querySlice`; never write `LIMIT`/`OFFSET` inside raw SQL passed to them, and use a scalar subquery `(SELECT COUNT(*) ...) AS total_count` (not `COUNT(*) OVER()`) for large ungrouped projection pages.
+- `mapping` or `entity`: follow the annotation, `@Write`, `@Ref`, `@Version`, and key rules in `llm.md`.
 - `joins` or `relations`: use Spring `RowMapper<T>` with `ResultSet` or `RelationLoader` + `whereIn`.
 - `schema drift`: run or update `SchemaValidator` checks.
+- `upgrading` or `porting`: check the 4.1.0 porting gotchas in `llm.md` and `CHANGELOG.md`.

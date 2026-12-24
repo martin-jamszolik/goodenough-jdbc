@@ -12,7 +12,7 @@ below becomes obvious instead of something to memorize.
 field is one of those, mapping just works.
 
 **Writing** is brutally honest: your values go to the driver via `setObject`
-exactly as they are. Whatever your JDBC driver does with a value is what
+exactly as they are, with one exception: enums, which are sent as their name. Whatever your JDBC driver does with a value is what
 happens. There is no conversion layer to save you, because a conversion layer
 would be guessing about your database — and this library doesn't guess.
 
@@ -27,18 +27,16 @@ would be guessing about your database — and this library doesn't guess.
 | UUID                       | `java.util.UUID`             | Generate it yourself before `save()` (below).    |
 | DATE                       | `LocalDate`                  | `java.sql.Date` converts cleanly.                |
 | TIMESTAMP                  | `LocalDateTime`, `LocalDate` | Works; verify truncation behavior on your DB.    |
-| An enum hiding in VARCHAR  | `String` + conversion at the edges | See below — this one bites.               |
+| An enum hiding in VARCHAR  | your `enum`                  | Stored and read by name (below).                 |
 | JSON / JSONB               | `String` + conversion at the edges | Serialize outside the mapper.             |
 
-## The enum trap
+## Enums travel by name
 
-Java enums are **not** converted. If you pass one straight through, you're
-relying on unspecified driver behavior — and the classic failure is storing
-ordinals, reordering the enum six months later, and silently corrupting every
-row. Model enum-like columns as `String` (or `int`, if the schema demands it),
-convert to your enum at the edges of your code, and sleep well. If you need
-something fancier, that's what a custom Spring `RowMapper<T>` is for — your code,
-your rules.
+An enum property is written as its `name()` and read back the same way, including
+values you pass to `SqlQuery` conditions. Never by ordinal: reordering an enum
+six months later would silently corrupt every row. That means two things for you.
+Renaming a constant is a data migration, and a column holding ordinals or codes
+should be mapped as `int` or `String` and converted at the edges of your code.
 
 ## Keys have opinions too
 

@@ -27,10 +27,27 @@ initialized; their getters are not invoked. Names resolve through the existing
 
 Null, blank, unknown, duplicate, skipped, collection, key and non-updatable
 selections are rejected before JDBC. Incomplete identity is also rejected.
-The single-row convention applies: zero or multiple affected rows fail.
+The single-row convention applies: zero or multiple affected rows throw
+`IllegalStateException`. With a `@Version` property, a stale or missing row throws
+Spring's `OptimisticLockingFailureException`, and the patch must carry the loaded
+version.
 The return value is the existing identity, not a refreshed entity. There is no
 preceding read, insert fallback, dirty tracking, or automatic generated-value
 refresh. Read explicitly if you need database-derived values.
+
+## Conditional updates and deletes
+
+```java
+int closed = repository.updateWhere(
+    Map.of("status", Status.CLOSED), new SqlQuery().where("due_on < ?", today));
+int purged = repository.deleteWhere(new SqlQuery().scope("tenant_id = ?", tenantId));
+```
+
+Keys are Java property names, checked like `updateFields` selections. Values are
+converted like entity properties, and a `@Version` column is incremented. Both
+methods return the affected count, and both reject a query without a `WHERE`
+condition. For upserts, increments, or a deliberate full-table write, use
+`executeUpdate(SqlQuery.statement(...))`.
 
 ## Write policies
 
@@ -55,7 +72,7 @@ insertable mapped properties while refs remain empty; `setIdentifier`/`setRefs`
 instead makes `save` choose UPDATE. Assigned insertion identity is derived only
 from insert-eligible mapped properties. A stale value on an insert-excluded key
 property is ignored; generated keys must come from the database, not that value.
-Legacy full updates retain their existing mapped-primary-key behavior; selected
+Full updates still write a mapped primary key, but skip it while it is null; selected
 updates always reject primary-key columns.
 
 ## Fixed table slices and tradeoffs
@@ -70,7 +87,8 @@ including columns the slice does not map.
 
 Selected updates avoid maintaining extra slice classes for occasional narrow
 writes but use string property names, which should be covered by tests when
-renaming properties. Neither mechanism is authorization or concurrency control.
+renaming properties. Neither mechanism is authorization, and only a `@Version`
+property adds concurrency control.
 Trusted application code owns the choice of permitted fields, authorization,
 tenant scoping, lost-update policy, and transaction boundaries. A mapped-name
 allowlist is not an authorization boundary; do not forward arbitrary request
