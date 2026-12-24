@@ -380,6 +380,7 @@ See the [ProposalMapper](src/test/java/org/viablespark/persistence/ProposalMappe
 - `PersistableMapper<T>` and the internal `SqlRowSet` proxy wrapper have been removed.
 - `BaseRepository.query`, `queryRows`, and `queryRow` now accept Spring's standard `org.springframework.jdbc.core.RowMapper<T>` backed directly by `ResultSet` (unlocking `getObject(col, LocalDate.class)`, `LocalDateTime.class`, `UUID.class`, etc., without proxy overhead).
 - `PersistableRowMapper<E>` implements `RowMapper<E>` directly (`public E mapRow(ResultSet rs, int rowNum) throws SQLException`). For nested Java lambdas that cannot declare checked exceptions (such as `Map.computeIfAbsent`), use `mapRowUnchecked(rs, rowNum)`, which translates `SQLException` to Spring's `UncategorizedSQLException`.
+- `BaseRepository<E>` now extends `JdbcQueries`, which can also be used or subclassed directly for read-only, cross-table, or reporting repositories with no primary entity.
 - `SqlQuery` adds `whereIn`, `andWhereIn`, and `orWhereIn` for dynamic `IN (?, ...)` filters (empty collections safely render `1 = 0`).
 
 ## Notes on Java Compatibility

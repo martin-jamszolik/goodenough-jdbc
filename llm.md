@@ -21,6 +21,7 @@ because `protected final JdbcTemplate jdbc` is in scope. Follow this routing tab
 | Dynamic `IN (...)` filter | `new SqlQuery().whereIn("col", ids)` / `andWhereIn` / `orWhereIn` | Hand-built `"?,?,?"` strings |
 | DTO / record / Kotlin `data class` read (including JOINs) | `queryProjection(SqlQuery.statement(...), Dto.class)` / `queryProjectionOne(...)` | `jdbc.query(sql, (rs, i) -> new Dto(...))` |
 | Custom multi-table `ResultSet` mapping | `query(SqlQuery.statement(...), rowMapper)` / `queryRows(...)` / `queryRow(...)` | `jdbc.query(sql, rowMapper)` |
+| Read-only / cross-table / reporting repository (no primary entity) | Extend or inject `JdbcQueries` (`queryProjection`, `queryRows`, `queryRow`) | Dummy `BaseRepository<FakeEntity>` or raw `JdbcTemplate` |
 | Mapping an entity inside `computeIfAbsent` / Java `Function` | `PersistableRowMapper.of(E.class).mapRowUnchecked(rs, rowNum)` | `SqlRowSet` or `try/catch` boilerplate |
 | Loading child collections for parent rows | `RelationLoader.attachOneToMany(...)` | N+1 loops or manual grouping |
 | Verifying entity mappings against schema | `SchemaValidator.assertMappings(dataSource, ...)` | Manual column-name assertions |
@@ -31,7 +32,6 @@ cannot express:
 1. Optimistic locking / conditional writes (`UPDATE ... WHERE pk = ? AND revision = ?` where an
    affected-row count of `0` must be handled instead of throwing `IllegalStateException`).
 2. Locking reads (`SELECT ... FOR UPDATE`), DDL, or driver-specific calls.
-3. Read-only cross-table repositories with no primary entity (until a non-entity query helper is used).
 
 When you use an escape hatch, leave a one-line comment explaining why. Do **not** copy raw
 `jdbc.query(...)` from older neighboring methods when writing new standard reads or writes.
@@ -133,6 +133,27 @@ public class MyRepository extends BaseRepository<MyEntity> {
     public MyRepository(JdbcTemplate db) { super(db); }
 }
 // Or inline: var repo = new BaseRepository<MyEntity>(jdbcTemplate) {};
+```
+
+### Read-Only / Reporting Repository (`JdbcQueries`)
+`BaseRepository<E>` extends `JdbcQueries`. For cross-table or read-only repositories with no
+primary entity, extend or inject `JdbcQueries` directly instead of creating a dummy entity:
+
+```java
+public class OrderReportRepository extends JdbcQueries {
+    public OrderReportRepository(JdbcTemplate db) { super(db); }
+
+    public List<OrderSummary> findForCustomers(List<Long> customerIds) {
+        return queryProjection(
+            new SqlQuery()
+                .selectColumns("o.id AS id", "c.name AS customerName")
+                .from("orders o")
+                .join("INNER JOIN customer c ON c.id = o.customer_id")
+                .whereIn("o.customer_id", customerIds),
+            OrderSummary.class
+        );
+    }
+}
 ```
 
 ### CRUD Operations

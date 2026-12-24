@@ -14,7 +14,6 @@
 package org.viablespark.persistence;
 
 import java.sql.PreparedStatement;
-import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -26,9 +25,7 @@ import java.util.Optional;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataAccessException;
-import org.springframework.jdbc.core.DataClassRowMapper;
 import org.springframework.jdbc.core.JdbcTemplate;
-import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
@@ -37,14 +34,13 @@ import org.viablespark.persistence.dsl.SqlQuery;
 import org.viablespark.persistence.dsl.WithSql;
 import org.viablespark.persistence.validation.SqlQueryValidator;
 
-public abstract class BaseRepository<E extends Persistable> {
+public abstract class BaseRepository<E extends Persistable> extends JdbcQueries {
 
-  protected final JdbcTemplate jdbc;
   private static final Logger log = LoggerFactory.getLogger(BaseRepository.class);
 
   @SuppressWarnings("exports")
   public BaseRepository(JdbcTemplate db) {
-    this.jdbc = db;
+    super(db);
   }
 
   public Optional<Key> save(E entity) {
@@ -237,32 +233,6 @@ public abstract class BaseRepository<E extends Persistable> {
     return count != null ? count : 0L;
   }
 
-  public <T> List<T> queryRows(SqlQuery query, RowMapper<T> mapper) {
-    requireStatement(query, "queryRows");
-    SqlQueryValidator.assertPlaceholderCount(query);
-    return queryRows(query.sql(), query.values(), mapper);
-  }
-
-  public <T> List<T> queryProjection(SqlQuery query, Class<T> projectionType) {
-    requireStatement(query, "queryProjection");
-    SqlQueryValidator.assertPlaceholderCount(query);
-    return queryRows(query.sql(), query.values(), DataClassRowMapper.newInstance(projectionType));
-  }
-
-  public <T> Optional<T> queryRow(SqlQuery query, RowMapper<T> mapper) {
-    requireStatement(query, "queryRow");
-    SqlQueryValidator.assertPlaceholderCount(query);
-    return singleResult(queryAtMostTwo(query.sql(), mapper, query.values()), query.sql());
-  }
-
-  public <T> Optional<T> queryProjectionOne(SqlQuery query, Class<T> projectionType) {
-    requireStatement(query, "queryProjectionOne");
-    SqlQueryValidator.assertPlaceholderCount(query);
-    return singleResult(
-        queryAtMostTwo(query.sql(), DataClassRowMapper.newInstance(projectionType), query.values()),
-        query.sql());
-  }
-
   public int[] insertAll(List<E> entities) {
     return batchStatements(
         entities,
@@ -351,50 +321,10 @@ public abstract class BaseRepository<E extends Persistable> {
     return description.toString();
   }
 
-  private <T> Optional<T> singleResult(List<T> results, String sql) {
-    if (results.isEmpty()) {
-      return Optional.empty();
-    }
-    if (results.size() > 1) {
-      throw new IllegalStateException(
-          String.format("Expected a single result for SQL [%s] but found %d", sql, results.size()));
-    }
-    return Optional.of(results.get(0));
-  }
-
-  private <T> List<T> queryAtMostTwo(String sql, RowMapper<T> mapper, Object... args) {
-    try {
-      return jdbc.query(sql, (ResultSetExtractor<List<T>>) rs -> mapAtMostTwo(rs, mapper), args);
-    } catch (RuntimeException ex) {
-      log.error("Failed to execute single-result query for SQL [{}]", sql, ex);
-      throw ex;
-    }
-  }
-
-  private <T> List<T> mapAtMostTwo(ResultSet rs, RowMapper<T> mapper) throws SQLException {
-    List<T> results = new ArrayList<>(2);
-    int rowNum = 0;
-    while (rs.next() && results.size() < 2) {
-      results.add(mapper.mapRow(rs, rowNum++));
-    }
-    return results;
-  }
-
-  private <T> List<T> queryRows(String sql, Object[] values, RowMapper<T> mapper) {
-    return jdbc.query(sql, mapper, values);
-  }
-
   private void requireFragment(SqlQuery query, String method) {
     if (!query.isFragment()) {
       throw new IllegalArgumentException(
           method + " requires a SQL fragment; use SqlQuery.fragment(...)");
-    }
-  }
-
-  private void requireStatement(SqlQuery query, String method) {
-    if (!query.isStatement()) {
-      throw new IllegalArgumentException(
-          method + " requires a complete SQL statement; use SqlQuery.statement(...)");
     }
   }
 
