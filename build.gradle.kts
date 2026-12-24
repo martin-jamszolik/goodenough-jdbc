@@ -27,6 +27,7 @@ plugins {
 val testJavaVersion = providers.gradleProperty("testJavaVersion").getOrElse("17").toInt()
 val testSpringVersion = providers.gradleProperty("testSpringVersion")
 val springFrameworkVersion = "6.2.12"
+val mariadbDriverVersion = providers.gradleProperty("mariadbDriverVersion").getOrElse("3.5.9")
 val slf4jVersion = "2.0.17"
 val junitVersion = "5.10.3"
 
@@ -109,7 +110,7 @@ spotless {
 }
 
 tasks.named("check") {
-    dependsOn("spotlessCheck", "jacocoTestCoverageVerification", "compileIntegrationTestJava")
+    dependsOn("spotlessCheck", "jacocoTestCoverageVerification", "compileIntegrationTestJava", "compilePerformanceJava")
 }
 
 
@@ -151,7 +152,8 @@ configurations.named("integrationTestRuntimeOnly") {
 }
 
 dependencies {
-    "integrationTestImplementation"("org.mariadb.jdbc:mariadb-java-client:3.5.3")
+    "integrationTestImplementation"("org.mariadb.jdbc:mariadb-java-client:$mariadbDriverVersion")
+    "integrationTestImplementation"("org.junit.jupiter:junit-jupiter-params")
 }
 
 tasks.register<Test>("integrationTest") {
@@ -161,6 +163,43 @@ tasks.register<Test>("integrationTest") {
     useJUnitPlatform()
     testClassesDirs = sourceSets["integrationTest"].output.classesDirs
     classpath = sourceSets["integrationTest"].runtimeClasspath
+}
+
+// Performance checks, not part of `check`; see docs/performance.md.
+//   ./gradlew roundTrips   network trips per call on MariaDB behind simulated latency (DEMO_JDBC_*)
+//   ./gradlew jmh          CPU cost compared with plain JdbcTemplate, on in-memory HSQLDB
+val jmhVersion = "1.37"
+
+sourceSets {
+    create("performance") {
+        compileClasspath += sourceSets["main"].output
+        runtimeClasspath += sourceSets["main"].output
+    }
+}
+
+configurations.named("performanceImplementation") {
+    extendsFrom(configurations.getByName("implementation"), configurations.getByName("api"))
+}
+
+dependencies {
+    "performanceImplementation"("org.openjdk.jmh:jmh-core:$jmhVersion")
+    "performanceAnnotationProcessor"("org.openjdk.jmh:jmh-generator-annprocess:$jmhVersion")
+    "performanceRuntimeOnly"("org.mariadb.jdbc:mariadb-java-client:$mariadbDriverVersion")
+    "performanceRuntimeOnly"("org.hsqldb:hsqldb:2.7.4")
+}
+
+tasks.register<JavaExec>("roundTrips") {
+    description = "Counts network round trips per repository call (requires DEMO_JDBC_* env vars)."
+    group = "verification"
+    classpath = sourceSets["performance"].runtimeClasspath
+    mainClass.set("org.viablespark.persistence.performance.RoundTripReport")
+}
+
+tasks.register<JavaExec>("jmh") {
+    description = "Measures CPU cost against plain JdbcTemplate; pass JMH options with --args."
+    group = "verification"
+    classpath = sourceSets["performance"].runtimeClasspath
+    mainClass.set("org.openjdk.jmh.Main")
 }
 
 tasks.jacocoTestReport {

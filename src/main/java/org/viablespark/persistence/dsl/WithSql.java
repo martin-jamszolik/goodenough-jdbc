@@ -28,6 +28,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.regex.Pattern;
 import org.springframework.core.convert.support.DefaultConversionService;
 import org.springframework.util.ClassUtils;
@@ -67,6 +68,51 @@ public final class WithSql {
           return discoverVersionGetter(type);
         }
       };
+  private static final ClassValue<List<Method>> WRITABLE_GETTERS =
+      new ClassValue<>() {
+        @Override
+        protected List<Method> computeValue(Class<?> type) {
+          return discoverWritableGetters(type);
+        }
+      };
+  private static final ClassValue<List<Method>> INSERTABLE_GETTERS =
+      new ClassValue<>() {
+        @Override
+        protected List<Method> computeValue(Class<?> type) {
+          return discoverOperationGetters(type, true);
+        }
+      };
+  private static final ClassValue<List<Method>> UPDATABLE_GETTERS =
+      new ClassValue<>() {
+        @Override
+        protected List<Method> computeValue(Class<?> type) {
+          return discoverOperationGetters(type, false);
+        }
+      };
+  private static final ClassValue<List<String>> SELECT_COLUMNS =
+      new ClassValue<>() {
+        @Override
+        protected List<String> computeValue(Class<?> type) {
+          return discoverSelectColumns(type);
+        }
+      };
+  private static final ClassValue<Map<Method, Optional<String>>> COLUMN_NAMES =
+      new ClassValue<>() {
+        @Override
+        protected Map<Method, Optional<String>> computeValue(Class<?> type) {
+          return new ConcurrentHashMap<>();
+        }
+      };
+  private static final ClassValue<Map<AnnotationKey, Optional<Annotation>>> ANNOTATIONS =
+      new ClassValue<>() {
+        @Override
+        protected Map<AnnotationKey, Optional<Annotation>> computeValue(Class<?> type) {
+          return new ConcurrentHashMap<>();
+        }
+      };
+
+  private record AnnotationKey(Method method, Class<? extends Annotation> annotation) {}
+
   private static final Pattern IDENTIFIER =
       Pattern.compile("[\\p{L}_][\\p{L}\\p{N}_$#]*|\"[^\"]+\"|`[^`]+`|\\[[^\\[\\]]+]");
 
@@ -80,18 +126,22 @@ public final class WithSql {
           .forEach(columns::add);
     }
 
-    persistentGetters(cls).stream()
-        .filter(method -> getAnnotation(method, cls, Skip.class).isEmpty())
-        .filter(method -> !isCollectionLike(method.getReturnType()))
-        .filter(method -> !method.getReturnType().equals(Key.class))
-        .map(method -> deriveNameForSelectClause(method, cls))
-        .flatMap(Optional::stream)
-        .forEach(columns::add);
+    columns.addAll(SELECT_COLUMNS.get(cls));
 
     if (columns.isEmpty()) {
       throw new IllegalArgumentException("No selectable properties found for " + cls.getName());
     }
     return String.join(",", columns);
+  }
+
+  private static List<String> discoverSelectColumns(Class<?> cls) {
+    return persistentGetters(cls).stream()
+        .filter(method -> getAnnotation(method, cls, Skip.class).isEmpty())
+        .filter(method -> !isCollectionLike(method.getReturnType()))
+        .filter(method -> !method.getReturnType().equals(Key.class))
+        .map(method -> deriveNameForSelectClause(method, cls))
+        .flatMap(Optional::stream)
+        .toList();
   }
 
   public static SqlClause getUpdateClause(Persistable entity) throws SQLException {
@@ -248,6 +298,10 @@ public final class WithSql {
   }
 
   private static List<Method> writableGetters(Class<?> cls) {
+    return WRITABLE_GETTERS.get(cls);
+  }
+
+  private static List<Method> discoverWritableGetters(Class<?> cls) {
     return persistentGetters(cls).stream()
         .filter(method -> getAnnotation(method, cls, Skip.class).isEmpty())
         .filter(method -> !isCollectionLike(method.getReturnType()))
@@ -260,6 +314,10 @@ public final class WithSql {
   }
 
   private static List<Method> operationGetters(Class<?> cls, boolean insert) {
+    return (insert ? INSERTABLE_GETTERS : UPDATABLE_GETTERS).get(cls);
+  }
+
+  private static List<Method> discoverOperationGetters(Class<?> cls, boolean insert) {
     return writableGetters(cls).stream()
         .filter(
             method ->
@@ -275,6 +333,16 @@ public final class WithSql {
    * the single source of column names for generated SQL, row mapping, and schema validation.
    */
   public static Optional<String> columnName(Method method, Class<?> entityClass) {
+    Map<Method, Optional<String>> cached = COLUMN_NAMES.get(entityClass);
+    Optional<String> column = cached.get(method);
+    if (column == null) {
+      column = resolveColumnName(method, entityClass);
+      cached.put(method, column);
+    }
+    return column;
+  }
+
+  private static Optional<String> resolveColumnName(Method method, Class<?> entityClass) {
     Optional<Named> named = getAnnotation(method, entityClass, Named.class);
     Optional<Ref> ref = getAnnotation(method, entityClass, Ref.class);
     Optional<PrimaryKey> primaryKey = getAnnotation(method, entityClass, PrimaryKey.class);
@@ -605,6 +673,18 @@ public final class WithSql {
   }
 
   public static <T extends Annotation> Optional<T> getAnnotation(
+      Method method, Class<?> cls, Class<T> annotation) {
+    Map<AnnotationKey, Optional<Annotation>> cached = ANNOTATIONS.get(cls);
+    AnnotationKey key = new AnnotationKey(method, annotation);
+    Optional<Annotation> found = cached.get(key);
+    if (found == null) {
+      found = discoverAnnotation(method, cls, annotation).map(Annotation.class::cast);
+      cached.put(key, found);
+    }
+    return found.map(annotation::cast);
+  }
+
+  private static <T extends Annotation> Optional<T> discoverAnnotation(
       Method method, Class<?> cls, Class<T> annotation) {
     String fieldName = propertyName(method);
     for (Class<?> current = cls;

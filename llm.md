@@ -440,9 +440,10 @@ Prefer this explicit pattern over hidden lazy loading.
 - Spring JDBC is a published API dependency because its types (`JdbcTemplate`, `RowMapper`,
   `DataAccessException`) are exposed by repository contracts.
 - `insertAll`, `updateAll`, and `deleteAll` use JDBC batching and return unchecked affected counts.
-  `@Version` entities are updated and deleted one statement at a time, and a stale one throws.
+  A stale `@Version` throws; versioned rows are batched on MariaDB and sent one by one elsewhere.
 - `save`, `updateFields`, and `delete` throw unless exactly one row is affected.
-- `saveAll` executes one save per entity to preserve generated-key behavior.
+- `saveAll` executes one save per entity to preserve generated-key behavior. That is one network
+  round trip per entity, so prefer `insertAll`/`updateAll`, and never call `save` or `get` in a loop.
 - Repository and relation helpers do not start transactions. Callers control transaction boundaries.
 
 ## Schema Validation

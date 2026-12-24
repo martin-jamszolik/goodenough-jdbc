@@ -14,7 +14,10 @@
 package org.viablespark.persistence;
 
 import java.lang.reflect.Modifier;
+import java.sql.Connection;
+import java.sql.DatabaseMetaData;
 import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -31,7 +34,9 @@ import org.slf4j.LoggerFactory;
 import org.springframework.core.GenericTypeResolver;
 import org.springframework.dao.DataAccessException;
 import org.springframework.dao.OptimisticLockingFailureException;
+import org.springframework.jdbc.core.ArgumentPreparedStatementSetter;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
@@ -110,7 +115,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     Key assignedKey = WithSql.getEntityKey(entity);
     Key insertedKey;
     if (!primaryKeys.isEmpty() && assignedKey.count() == primaryKeys.size()) {
-      int inserted = jdbc.update(sql, insertClause.values());
+      int inserted = update(sql, insertClause.values());
       requireSingleAffectedRow("insert", entity, inserted);
       insertedKey = assignedKey;
     } else {
@@ -153,7 +158,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
           sql,
           Arrays.toString(updateClause.values()));
     }
-    int updated = jdbc.update(sql, updateClause.values());
+    int updated = update(sql, updateClause.values());
     requireSingleAffectedRow("update", entity, updated);
     WithSql.incrementVersion(entity);
 
@@ -169,7 +174,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     if (log.isDebugEnabled()) {
       log.debug("Deleting entity {} using SQL [{}]", describeEntity(entity), sql);
     }
-    int deleted = jdbc.update(sql, predicate.values());
+    int deleted = update(sql, predicate.values());
     requireSingleAffectedRow("delete", entity, deleted);
   }
 
@@ -187,7 +192,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     String sql =
         String.format(
             "DELETE FROM %s WHERE %s", deriveEntityName(entityType()), predicate.clause());
-    return jdbc.update(sql, predicate.values()) > 0;
+    return update(sql, predicate.values()) > 0;
   }
 
   private Key singleKey(Object id) {
@@ -212,7 +217,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
         String.format("UPDATE %s %s %s", deriveEntityName(entityType()), set.clause(), where.sql());
     Object[] arguments =
         Stream.concat(Arrays.stream(set.values()), Arrays.stream(where.values())).toArray();
-    return jdbc.update(sql, arguments);
+    return update(sql, arguments);
   }
 
   /**
@@ -221,7 +226,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
    */
   public int deleteWhere(SqlQuery where) {
     requireFilter(where, "deleteWhere");
-    return jdbc.update(
+    return update(
         String.format("DELETE FROM %s %s", deriveEntityName(entityType()), where.sql()),
         where.values());
   }
@@ -233,7 +238,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   public int executeUpdate(SqlQuery statement) {
     requireStatement(statement, "executeUpdate");
     SqlQueryValidator.assertPlaceholderCount(statement);
-    return jdbc.update(statement.sql(), statement.values());
+    return update(statement.sql(), statement.values());
   }
 
   private void requireFilter(SqlQuery query, String method) {
@@ -347,7 +352,12 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   }
 
   public boolean exists(Key key, Class<E> cls) {
-    return get(key, cls).isPresent();
+    WithSql.validateKey(cls, key);
+    SqlClause predicate = keyPredicate(key);
+    String sql =
+        String.format("SELECT 1 FROM %s WHERE %s", deriveEntityName(cls), predicate.clause());
+    ResultSetExtractor<Boolean> anyRow = ResultSet::next;
+    return Boolean.TRUE.equals(jdbc.query(sql, anyRow, BoundNull.replaceNulls(predicate.values())));
   }
 
   public long count(SqlQuery query) {
@@ -358,7 +368,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     requireFragment(query, "count");
     SqlQueryValidator.assertPlaceholderCount(query);
     String sql = String.format("SELECT COUNT(*) FROM %s %s", deriveEntityName(cls), query.sql());
-    Long count = jdbc.queryForObject(sql, Long.class, query.values());
+    Long count = jdbc.queryForObject(sql, Long.class, BoundNull.replaceNulls(query.values()));
     return count != null ? count : 0L;
   }
 
@@ -380,8 +390,8 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
 
   /**
    * Updates the entities as JDBC batches and returns the affected counts unchecked. Entities with a
-   * {@link org.viablespark.persistence.dsl.Version} are written one by one instead, because drivers
-   * may not report batch counts, and the first mismatch throws.
+   * {@link org.viablespark.persistence.dsl.Version} are checked, and any mismatch throws; they are
+   * batched only on MariaDB, because other drivers may not report batch counts.
    */
   public int[] updateAll(List<E> entities) {
     int[] updated =
@@ -399,7 +409,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     return updated;
   }
 
-  /** Deletes the entities as JDBC batches, or one by one if versioned, like {@link #updateAll}. */
+  /** Deletes the entities as JDBC batches, checking versions like {@link #updateAll}. */
   public int[] deleteAll(List<E> entities) {
     int[] deleted =
         writeStatements(
@@ -426,6 +436,10 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     }
   }
 
+  /**
+   * Calls {@link #save} for each entity, so it costs one network round trip per entity. Prefer
+   * {@link #insertAll} or {@link #updateAll} unless the generated keys are needed.
+   */
   public List<Optional<Key>> saveAll(List<E> entities) {
     List<Optional<Key>> keys = new ArrayList<>(entities.size());
     for (E entity : entities) {
@@ -483,23 +497,53 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     }
   }
 
+  private int update(String sql, Object[] arguments) {
+    return jdbc.update(sql, BoundNull.replaceNulls(arguments));
+  }
+
   private int[] writeStatements(
       String operation, List<E> entities, StatementFactory<E> statementFactory) {
     if (entities.stream().noneMatch(entity -> WithSql.isVersioned(entity.getClass()))) {
       return batchStatements(entities, statementFactory);
     }
-    List<BatchStatement> statements = new ArrayList<>(entities.size());
-    for (E entity : entities) {
-      statements.add(buildStatement(entity, statementFactory));
-    }
-    int[] results = new int[entities.size()];
-    for (int i = 0; i < results.length; i++) {
-      results[i] = jdbc.update(statements.get(i).sql(), statements.get(i).args());
-      if (results[i] == 0) {
-        requireCurrentVersion(operation, entities.get(i));
-      }
-    }
-    return results;
+    return executeGrouped(
+        entities,
+        statementFactory,
+        (sql, rows) -> {
+          int[] counts = countedUpdates(sql, rows);
+          for (int i = 0; i < counts.length; i++) {
+            if (counts[i] <= 0) {
+              requireCurrentVersion(operation, entities.get(rows.get(i).index()));
+            }
+          }
+          return counts;
+        });
+  }
+
+  /**
+   * Updates rows with a reliable count for each. MariaDB Connector/J 3 reports exact counts for a
+   * batch when generated keys are requested, whatever its bulk settings; other drivers may hide
+   * them behind {@link Statement#SUCCESS_NO_INFO}, so their rows are sent one by one.
+   */
+  private int[] countedUpdates(String sql, List<IndexedArgs> rows) {
+    return jdbc.execute(
+        (Connection connection) ->
+            connection.prepareStatement(sql, Statement.RETURN_GENERATED_KEYS),
+        (PreparedStatement statement) -> {
+          DatabaseMetaData driver = statement.getConnection().getMetaData();
+          boolean batch = BoundNull.isMariaDb(driver) && driver.getDriverMajorVersion() >= 3;
+          int[] counts = new int[rows.size()];
+          for (int i = 0; i < counts.length; i++) {
+            Object[] arguments = BoundNull.replaceNulls(rows.get(i).args());
+            new ArgumentPreparedStatementSetter(arguments).setValues(statement);
+            if (batch) {
+              statement.addBatch();
+            } else {
+              counts[i] = statement.executeUpdate();
+            }
+          }
+          return batch ? statement.executeBatch() : counts;
+        });
   }
 
   private BatchStatement buildStatement(E entity, StatementFactory<E> statementFactory) {
@@ -511,6 +555,16 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   }
 
   private int[] batchStatements(List<E> entities, StatementFactory<E> statementFactory) {
+    return executeGrouped(
+        entities,
+        statementFactory,
+        (sql, rows) ->
+            jdbc.batchUpdate(
+                sql, rows.stream().map(row -> BoundNull.replaceNulls(row.args())).toList()));
+  }
+
+  private int[] executeGrouped(
+      List<E> entities, StatementFactory<E> statementFactory, BatchExecutor executor) {
     int[] results = new int[entities.size()];
     Map<String, List<IndexedArgs>> grouped = new LinkedHashMap<>();
     for (int i = 0; i < entities.size(); i++) {
@@ -521,9 +575,7 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
     }
 
     for (Map.Entry<String, List<IndexedArgs>> entry : grouped.entrySet()) {
-      int[] batchResult =
-          jdbc.batchUpdate(
-              entry.getKey(), entry.getValue().stream().map(IndexedArgs::args).toList());
+      int[] batchResult = executor.execute(entry.getKey(), entry.getValue());
       for (int i = 0; i < batchResult.length; i++) {
         results[entry.getValue().get(i).index()] = batchResult[i];
       }
@@ -621,6 +673,11 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   @FunctionalInterface
   private interface StatementFactory<T> {
     BatchStatement create(T entity) throws Exception;
+  }
+
+  @FunctionalInterface
+  private interface BatchExecutor {
+    int[] execute(String sql, List<IndexedArgs> rows);
   }
 
   private record BatchStatement(String sql, Object[] args) {}

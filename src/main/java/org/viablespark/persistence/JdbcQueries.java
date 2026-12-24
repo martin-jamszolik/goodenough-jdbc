@@ -135,7 +135,10 @@ public class JdbcQueries {
 
   protected <T> List<T> queryAtMostTwo(String sql, RowMapper<T> mapper, Object... args) {
     try {
-      return jdbc.query(sql, (ResultSetExtractor<List<T>>) rs -> mapAtMostTwo(rs, mapper), args);
+      return jdbc.query(
+          sql,
+          (ResultSetExtractor<List<T>>) rs -> mapAtMostTwo(rs, mapper),
+          BoundNull.replaceNulls(args));
     } catch (RuntimeException ex) {
       log.error("Failed to execute single-result query for SQL [{}]", sql, ex);
       throw ex;
@@ -143,7 +146,7 @@ public class JdbcQueries {
   }
 
   protected <T> List<T> queryRows(String sql, Object[] values, RowMapper<T> mapper) {
-    return jdbc.query(sql, mapper, values);
+    return jdbc.query(sql, mapper, BoundNull.replaceNulls(values));
   }
 
   protected void requireStatement(SqlQuery query, String method) {

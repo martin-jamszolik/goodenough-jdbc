@@ -113,6 +113,8 @@ Modern ORM frameworks like [KTorm](https://www.ktorm.org/), [Django](https://doc
 - Optimistic locking with `@Version`, and `updateWhere` / `deleteWhere` that refuse to run unfiltered.
 - `scope(...)` filters, for example for tenants, that no later `orWhere` can widen.
 - Ambiguous foreign keys fail with the exact fix instead of writing to the wrong column.
+- [Performance](docs/performance.md): round trips per call compared with `JdbcTemplate`, and how to
+  measure them.
 - [Partial writes](docs/partial-writes.md): `updateFields(entity, "property")` and
   `@Write(insertable = false, updatable = false)` for readable database-managed columns.
 

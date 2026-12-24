@@ -21,8 +21,6 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
-import java.sql.Statement;
-import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -135,31 +133,6 @@ class ConditionalWritesTest {
     assertArrayEquals(new int[] {1, 1}, documents.updateAll(loaded));
     loaded.forEach(document -> assertEquals(1L, document.getRevision()));
     assertArrayEquals(new int[] {1, 1}, documents.deleteAll(loaded));
-  }
-
-  @Test
-  void staleBatchesAreDetectedWhenTheDriverHidesBatchCounts() {
-    Document stale = saved("draft");
-    Document current = saved("other");
-    jdbc.update("UPDATE document SET revision = 9 WHERE id = ?", stale.getIdentifier());
-    JdbcTemplate withoutCounts =
-        new JdbcTemplate(db) {
-          @Override
-          public int[] batchUpdate(String sql, List<Object[]> batchArgs) {
-            int[] counts = super.batchUpdate(sql, batchArgs);
-            Arrays.fill(counts, Statement.SUCCESS_NO_INFO);
-            return counts;
-          }
-        };
-    DocumentRepository repository = new DocumentRepository(withoutCounts);
-
-    assertThrows(
-        OptimisticLockingFailureException.class, () -> repository.updateAll(List.of(stale)));
-    assertThrows(
-        OptimisticLockingFailureException.class, () -> repository.deleteAll(List.of(stale)));
-    assertEquals(0L, stale.getRevision());
-    assertArrayEquals(new int[] {1}, repository.updateAll(List.of(current)));
-    assertEquals(1L, current.getRevision());
   }
 
   @Test

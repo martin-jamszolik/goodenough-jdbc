@@ -38,14 +38,23 @@ thing.
 ### Added
 
 - `@Version` optimistic locking for `save`, `updateFields`, `delete`, `updateAll`, and `deleteAll`,
-  using Spring's `OptimisticLockingFailureException`. The last two write versioned entities one by
-  one, because some drivers do not report batch counts.
+  using Spring's `OptimisticLockingFailureException`. The last two batch versioned entities only
+  on MariaDB, because other drivers may not report batch counts.
 - `updateWhere`, `deleteWhere`, `deleteById`, and `executeUpdate`. The first two refuse to run without
   a `WHERE` condition.
 - `findById`, and overloads of `get`, `queryEntity`, `queryOne`, `exists`, and `count` that infer the
   entity class from the repository.
 - `SqlQuery.scope` for filters that no `orWhere` can widen, plus `groupBy` and `having`.
 
+### Performance
+
+- A `null` value no longer costs an extra network round trip on MariaDB, in single writes, batches,
+  or query parameters.
+- Mapping metadata is cached, so generating SQL no longer repeats annotation lookups on every call.
+- `exists` selects a constant instead of loading and mapping the row.
+
 ### Build
 
+- `./gradlew roundTrips` and `./gradlew jmh` compare the library with plain `JdbcTemplate`. See
+  `docs/performance.md`.
 - CI runs the tests on Java 25, not only the build, and also against Spring Framework 7.
