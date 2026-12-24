@@ -18,24 +18,17 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
 
-import java.sql.Connection;
-import java.sql.DatabaseMetaData;
-import java.sql.PreparedStatement;
-import java.sql.ResultSet;
-import java.sql.ResultSetMetaData;
-import java.sql.SQLException;
+import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import java.util.ArrayList;
 import java.util.List;
-import javax.sql.DataSource;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabase;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseType;
@@ -84,14 +77,14 @@ class PaginationTest {
     assertTrue(page.hasNext());
     assertFalse(page.hasPrevious());
     assertEquals(3, page.totalPages());
-    assertFalse(page.isEmpty());
+    assertFalse(page.items().isEmpty());
 
     Page<String> last = new Page<>(List.of("e"), 5, 2, 4);
     assertFalse(last.hasNext());
     assertTrue(last.hasPrevious());
 
     Page<String> empty = new Page<>(List.of(), 0, 10, 0);
-    assertTrue(empty.isEmpty());
+    assertTrue(empty.items().isEmpty());
     assertEquals(0, empty.totalPages());
     assertFalse(empty.hasNext());
     assertFalse(empty.hasPrevious());
@@ -102,8 +95,8 @@ class PaginationTest {
     assertThrows(IllegalArgumentException.class, () -> new Page<>(List.of(), 0, 1, -1));
 
     Slice<String> slice = new Slice<>(List.of("a"), 2, false);
-    assertFalse(slice.isEmpty());
-    assertTrue(new Slice<>(List.of(), 2, false).isEmpty());
+    assertFalse(slice.items().isEmpty());
+    assertTrue(new Slice<>(List.of(), 2, false).items().isEmpty());
     assertThrows(NullPointerException.class, () -> new Slice<>(null, 1, false));
     assertThrows(IllegalArgumentException.class, () -> new Slice<>(List.of(), 0, false));
   }
@@ -179,14 +172,14 @@ class PaginationTest {
     assertTrue(last.hasPrevious());
 
     Page<Entry> pastEnd = entries.queryPage(filter, 2, 10);
-    assertTrue(pastEnd.isEmpty());
+    assertTrue(pastEnd.items().isEmpty());
     assertEquals(3L, pastEnd.totalCount());
     assertFalse(pastEnd.hasNext());
     assertTrue(pastEnd.hasPrevious());
 
     Page<Entry> emptyAtZero =
         entries.queryPage(new SqlQuery().where("category = ?", "missing"), 5, 0);
-    assertTrue(emptyAtZero.isEmpty());
+    assertTrue(emptyAtZero.items().isEmpty());
     assertEquals(0L, emptyAtZero.totalCount());
 
     assertThrows(
@@ -225,7 +218,7 @@ class PaginationTest {
     assertEquals(List.of("item-5"), titles(keyset.items()));
     assertFalse(keyset.hasNext());
 
-    Slice<Entry> raw = entries.querySlice(SqlQuery.fragment("ORDER BY id LIMIT 3"), 2);
+    Slice<Entry> raw = entries.querySlice(SqlQuery.fragment("ORDER BY id"), 2);
     assertEquals(List.of("item-1", "item-2"), titles(raw.items()));
     assertTrue(raw.hasNext());
 
@@ -257,7 +250,7 @@ class PaginationTest {
     SqlQuery raw =
         SqlQuery.statement(
             "SELECT id, title, (SELECT COUNT(*) FROM entry) AS all_rows"
-                + " FROM entry ORDER BY id LIMIT 2 OFFSET 2");
+                + " FROM entry ORDER BY id");
     Page<EntryView> custom = queries.queryPage(raw, EntryView.class, "all_rows", 2, 2);
     assertEquals(
         List.of("item-3", "item-4"), custom.items().stream().map(EntryView::title).toList());
@@ -268,7 +261,7 @@ class PaginationTest {
         queries.queryPage(
             SqlQuery.statement(
                 "SELECT id, category, title, (SELECT COUNT(*) FROM entry) AS total_count"
-                    + " FROM entry ORDER BY id LIMIT 2 OFFSET 0"),
+                    + " FROM entry ORDER BY id"),
             PersistableRowMapper.of(Entry.class),
             2,
             0);
@@ -283,7 +276,7 @@ class PaginationTest {
             EntryView.class,
             5,
             0);
-    assertTrue(empty.isEmpty());
+    assertTrue(empty.items().isEmpty());
     assertEquals(0L, empty.totalCount());
 
     // Missing total_count column fails loudly.
@@ -291,7 +284,7 @@ class PaginationTest {
         DataAccessException.class,
         () ->
             queries.queryPage(
-                SqlQuery.statement("SELECT id, title FROM entry ORDER BY id LIMIT 2"),
+                SqlQuery.statement("SELECT id, title FROM entry ORDER BY id"),
                 EntryView.class,
                 2,
                 0));
@@ -316,7 +309,7 @@ class PaginationTest {
 
     Slice<String> rawSlice =
         queries.querySlice(
-            SqlQuery.statement("SELECT title FROM entry ORDER BY id LIMIT 6"), String.class, 5);
+            SqlQuery.statement("SELECT title FROM entry ORDER BY id"), String.class, 5);
     assertEquals(5, rawSlice.items().size());
     assertFalse(rawSlice.hasNext());
 
@@ -326,117 +319,114 @@ class PaginationTest {
   }
 
   @Test
-  void entityQueryPageUsesSingleTripWindowCountWhenDatabaseSupportsIt() throws Exception {
-    List<String> executedSql = new ArrayList<>();
-    DataSource mockDs = mock(DataSource.class);
-    Connection connection = mock(Connection.class);
-    DatabaseMetaData metaData = mock(DatabaseMetaData.class);
-    when(mockDs.getConnection()).thenReturn(connection);
-    when(connection.getMetaData()).thenReturn(metaData);
-    when(metaData.getDatabaseProductName()).thenReturn("MariaDB");
-    when(metaData.getDatabaseMajorVersion()).thenReturn(10);
-    when(metaData.getDatabaseMinorVersion()).thenReturn(6);
-
-    // First call: page with rows -> 1 query using COUNT(*) OVER() AS _ge_total_count.
-    PreparedStatement pageStmt = mock(PreparedStatement.class);
-    ResultSet pageRs = mock(ResultSet.class);
-    ResultSetMetaData pageMeta = mock(ResultSetMetaData.class);
-    when(pageStmt.executeQuery()).thenReturn(pageRs);
-    when(pageRs.getMetaData()).thenReturn(pageMeta);
-    when(pageMeta.getColumnCount()).thenReturn(4);
-    when(pageMeta.getColumnLabel(1)).thenReturn("id");
-    when(pageMeta.getColumnLabel(2)).thenReturn("category");
-    when(pageMeta.getColumnLabel(3)).thenReturn("title");
-    when(pageMeta.getColumnLabel(4)).thenReturn("_ge_total_count");
-    when(pageRs.next()).thenReturn(true, true, false);
-    when(pageRs.getObject(1)).thenReturn(1L, 2L);
-    when(pageRs.getObject(2)).thenReturn("work", "work");
-    when(pageRs.getObject(3)).thenReturn("item-1", "item-2");
-    when(pageRs.getString(2)).thenReturn("work", "work");
-    when(pageRs.getString(3)).thenReturn("item-1", "item-2");
-    when(pageRs.getLong(4)).thenReturn(42L);
-
-    // Second call: empty page at offset 0 -> still 1 query, no fallback count.
-    PreparedStatement emptyZeroStmt = mock(PreparedStatement.class);
-    ResultSet emptyZeroRs = mock(ResultSet.class);
-    when(emptyZeroStmt.executeQuery()).thenReturn(emptyZeroRs);
-    when(emptyZeroRs.next()).thenReturn(false);
-
-    // Third call: empty page at offset 10 -> 1 window query + 1 fallback COUNT(*).
-    PreparedStatement emptyPastStmt = mock(PreparedStatement.class);
-    ResultSet emptyPastRs = mock(ResultSet.class);
-    when(emptyPastStmt.executeQuery()).thenReturn(emptyPastRs);
-    when(emptyPastRs.next()).thenReturn(false);
-
-    PreparedStatement countStmt = mock(PreparedStatement.class);
-    ResultSet countRs = mock(ResultSet.class);
-    ResultSetMetaData countMeta = mock(ResultSetMetaData.class);
-    when(countStmt.executeQuery()).thenReturn(countRs);
-    when(countRs.getMetaData()).thenReturn(countMeta);
-    when(countMeta.getColumnCount()).thenReturn(1);
-    when(countRs.next()).thenReturn(true, false);
-    when(countRs.getLong(1)).thenReturn(42L);
-    when(countRs.getObject(1)).thenReturn(42L);
-
-    when(connection.prepareStatement(anyString()))
-        .thenAnswer(
-            inv -> {
-              String sql = inv.getArgument(0);
-              executedSql.add(sql);
-              return switch (executedSql.size()) {
-                case 1 -> pageStmt;
-                case 2 -> emptyZeroStmt;
-                case 3 -> emptyPastStmt;
-                default -> countStmt;
-              };
-            });
-
-    BaseRepository<Entry> repo = new BaseRepository<>(new JdbcTemplate(mockDs), Entry.class) {};
-
-    Page<Entry> first =
-        repo.queryPage(new SqlQuery().where("category = ?", "work").orderBy("id"), 2, 0);
-    assertEquals(1, executedSql.size());
-    assertTrue(executedSql.get(0).contains("COUNT(*) OVER() AS _ge_total_count"));
-    assertEquals(42L, first.totalCount());
-    assertEquals(2, first.items().size());
-    assertTrue(first.hasNext());
-
-    Page<Entry> emptyZero = repo.queryPage(new SqlQuery().where("category = ?", "none"), 2, 0);
-    assertEquals(2, executedSql.size());
-    assertEquals(0L, emptyZero.totalCount());
-
-    Page<Entry> pastEnd =
-        repo.queryPage(new SqlQuery().where("category = ?", "work").orderBy("id"), 2, 10);
-    assertEquals(4, executedSql.size());
-    assertTrue(executedSql.get(3).startsWith("SELECT COUNT(*) FROM entry"));
-    assertFalse(executedSql.get(3).contains("ORDER BY"));
-    assertEquals(42L, pastEnd.totalCount());
-    assertTrue(pastEnd.isEmpty());
+  void projectionPagesPastTheEndStillReportTheTotal() {
+    SqlQuery composed =
+        new SqlQuery()
+            .selectColumns("id", "title", "(SELECT COUNT(*) FROM entry) AS total_count")
+            .from("entry")
+            .orderBy("id");
+    SqlQuery raw =
+        SqlQuery.statement(
+            "SELECT id, title, (SELECT COUNT(*) FROM entry) AS total_count FROM entry ORDER BY id");
+    for (SqlQuery query : List.of(composed, raw)) {
+      Page<EntryView> pastEnd = queries.queryPage(query, EntryView.class, 2, 10);
+      assertTrue(pastEnd.items().isEmpty());
+      assertEquals(5L, pastEnd.totalCount());
+      assertEquals(3L, pastEnd.totalPages());
+    }
   }
 
   @Test
-  void supportsWindowCountDetectsDatabasesAccurately() throws SQLException {
-    assertTrue(BaseRepository.supportsWindowCount(meta("MariaDB", 10, 2)));
-    assertTrue(BaseRepository.supportsWindowCount(meta("MariaDB", 11, 0)));
-    assertFalse(BaseRepository.supportsWindowCount(meta("MariaDB", 10, 1)));
-    assertTrue(BaseRepository.supportsWindowCount(meta("MySQL", 8, 0)));
-    assertFalse(BaseRepository.supportsWindowCount(meta("MySQL", 5, 7)));
-    assertTrue(BaseRepository.supportsWindowCount(meta("PostgreSQL", 16, 0)));
-    assertTrue(BaseRepository.supportsWindowCount(meta("H2", 2, 2)));
-    assertTrue(BaseRepository.supportsWindowCount(meta("SQLite", 3, 45)));
-    assertTrue(BaseRepository.supportsWindowCount(meta("Oracle", 19, 0)));
-    assertTrue(BaseRepository.supportsWindowCount(meta("Microsoft SQL Server", 16, 0)));
-    assertFalse(BaseRepository.supportsWindowCount(meta("HSQL Database Engine", 2, 7)));
-    assertFalse(BaseRepository.supportsWindowCount(meta(null, 0, 0)));
-    assertFalse(BaseRepository.supportsWindowCount(meta("UnknownDB", 1, 0)));
+  void rawSqlCannotHideRowsBehindItsOwnLimit() {
+    SqlQuery fragment = SqlQuery.fragment("WHERE id > ? ORDER BY id", 0);
+    assertTrue(entries.querySlice(fragment, 2).hasNext());
+    SqlQuery statement = SqlQuery.statement("SELECT title FROM entry ORDER BY id -- all");
+    assertTrue(queries.querySlice(statement, String.class, 4).hasNext());
+    assertFalse(queries.querySlice(statement, String.class, 5).hasNext());
+
+    assertThrows(
+        DataAccessException.class,
+        () -> entries.querySlice(SqlQuery.fragment("ORDER BY id LIMIT 2"), 2));
+    assertThrows(
+        DataAccessException.class,
+        () ->
+            queries.queryPage(
+                SqlQuery.statement("SELECT id, title, 5 AS total_count FROM entry LIMIT 4"),
+                EntryView.class,
+                2,
+                0));
   }
 
-  private static DatabaseMetaData meta(String product, int major, int minor) throws SQLException {
-    DatabaseMetaData md = mock(DatabaseMetaData.class);
-    when(md.getDatabaseProductName()).thenReturn(product);
-    when(md.getDatabaseMajorVersion()).thenReturn(major);
-    when(md.getDatabaseMinorVersion()).thenReturn(minor);
-    return md;
+  @Test
+  void entityPagesBreakTiesByPrimaryKey() {
+    List<String> executed = new ArrayList<>();
+    BaseRepository<Entry> observed =
+        new BaseRepository<>(
+            new JdbcTemplate(db) {
+              @Override
+              public <T> T query(String sql, ResultSetExtractor<T> extractor, Object... args) {
+                executed.add(sql.substring(sql.lastIndexOf("ORDER BY")));
+                return super.query(sql, extractor, args);
+              }
+            },
+            Entry.class) {};
+
+    observed.queryPage(new SqlQuery().orderBy("category", SqlQuery.Direction.DESC), 2, 0);
+    observed.queryPage(new SqlQuery().orderBy("category DESC").orderBy("title"), 2, 0);
+    observed.queryPage(
+        new SqlQuery().orderBy("title").orderBy("ID", SqlQuery.Direction.DESC), 2, 0);
+    observed.querySlice(new SqlQuery().orderBy("category"), 2);
+    observed.querySlice(new SqlQuery(), 2);
+
+    assertEquals(
+        List.of(
+            "ORDER BY category desc, id desc LIMIT 2 OFFSET 0",
+            "ORDER BY category DESC, title, id asc LIMIT 2 OFFSET 0",
+            "ORDER BY title, ID desc LIMIT 2 OFFSET 0",
+            "ORDER BY category, id asc LIMIT 3",
+            "ORDER BY id asc LIMIT 3"),
+        executed);
+  }
+
+  @Test
+  void entityPageCountsExactlyTheFilteredRows() {
+    SqlQuery filter =
+        new SqlQuery()
+            .scope("category = ? -- owner", "work")
+            .where("title = ? OR title = ? -- either", "item-1", "item-4")
+            .orWhere("title = ?", "item-3");
+    Page<Entry> page = entries.queryPage(filter, 1, 1);
+    assertEquals(List.of("item-3"), titles(page.items()));
+    assertEquals(2L, page.totalCount());
+
+    Page<Entry> nullFilter =
+        entries.queryPage(new SqlQuery().where("category = ?", (Object) null), 2, 0);
+    assertEquals(0L, nullFilter.totalCount());
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> entries.queryPage(new SqlQuery().clause("ORDER BY title"), 2, 0));
+  }
+
+  @Test
+  void groupedCountsExplainTheAlternative() {
+    IllegalArgumentException thrown =
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> entries.count(new SqlQuery().groupBy("category").forCount()));
+    assertFalse(thrown.getMessage().contains("forCount"), thrown.getMessage());
+  }
+
+  @Test
+  void pagesSurviveJson() throws Exception {
+    ObjectMapper json = new ObjectMapper();
+    Page<EntryView> page = new Page<>(List.of(new EntryView(1, "a")), 3, 1, 0);
+    Slice<EntryView> slice = new Slice<>(List.of(new EntryView(1, "a")), 1, true);
+    assertEquals(
+        page,
+        json.readValue(json.writeValueAsString(page), new TypeReference<Page<EntryView>>() {}));
+    assertEquals(
+        slice,
+        json.readValue(json.writeValueAsString(slice), new TypeReference<Slice<EntryView>>() {}));
   }
 
   private static List<String> titles(List<Entry> list) {

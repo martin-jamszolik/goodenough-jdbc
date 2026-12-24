@@ -10,11 +10,13 @@ Repo-local instructions for coding agents in `goodenough-jdbc` (4.x).
   entity reads, DTO projections, or `IN` filters — follow the routing table in `llm.md`.
 
 ## Agent Behavior
-- Prefer `BaseRepository` (`save`, `updateFields`, `updateWhere`, `delete`, `findById`, `queryEntity`, `queryOne`,
-  `queryPage`, `querySlice`, `count`), `JdbcQueries` (superclass of `BaseRepository`, usable directly for read-only/cross-table
-  repositories via `queryProjection`, `queryProjectionOne`, `queryPage`, `querySlice`, `queryRows`, `queryRow`), `SqlQuery`
-  (`fragment`, `statement`, `whereIn`), `PersistableRowMapper` (Spring `RowMapper<E>`), and
-  `RelationLoader` over raw `JdbcTemplate` calls.
+- Prefer these over raw `JdbcTemplate` calls:
+  - `BaseRepository`: `save`, `updateFields`, `updateWhere`, `delete`, `findById`, `queryEntity`,
+    `queryOne`, `queryPage`, `querySlice`, `count`.
+  - `JdbcQueries`, its superclass, usable directly for read-only or cross-table repositories:
+    `queryProjection`, `queryProjectionOne`, `queryPage`, `querySlice`, `queryRows`, `queryRow`.
+  - `SqlQuery` (`fragment`, `statement`, `whereIn`), `PersistableRowMapper` (Spring `RowMapper<E>`),
+    and `RelationLoader`.
 - Never emit legacy `SqlQuery.raw(...)` or `SqlRowSet`-based mappers (`PersistableMapper` was
   removed in 4.0); use Spring's standard `RowMapper<T>` with `ResultSet`.
 - Inside nested Java lambdas that cannot throw checked `SQLException` (such as

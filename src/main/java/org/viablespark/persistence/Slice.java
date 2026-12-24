@@ -35,9 +35,4 @@ public record Slice<T>(List<T> items, int limit, boolean hasNext) {
     }
     items = Collections.unmodifiableList(new ArrayList<>(items));
   }
-
-  /** Whether this slice contains no items. */
-  public boolean isEmpty() {
-    return items.isEmpty();
-  }
 }

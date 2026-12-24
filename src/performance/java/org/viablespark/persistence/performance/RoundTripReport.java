@@ -168,11 +168,7 @@ public final class RoundTripReport {
         "queryPage 25 rows with total",
         1,
         () -> items.queryPage(new SqlQuery().where("item_key > ?", 0).orderBy("item_key"), 25, 0),
-        () -> {
-          plain.list(25);
-          jdbc.queryForObject(
-              "SELECT COUNT(*) FROM ge_perf_item WHERE item_key > ?", Long.class, 0);
-        });
+        () -> plain.pageWithTotal(25));
     measure(
         "querySlice 25 rows",
         1,

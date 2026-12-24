@@ -57,9 +57,4 @@ public record Page<T>(List<T> items, long totalCount, int limit, int offset) {
   public long totalPages() {
     return totalCount == 0 ? 0 : (totalCount + limit - 1) / limit;
   }
-
-  /** Whether this page contains no items. */
-  public boolean isEmpty() {
-    return items.isEmpty();
-  }
 }

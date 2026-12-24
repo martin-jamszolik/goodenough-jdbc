@@ -25,7 +25,6 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -49,10 +48,9 @@ import org.viablespark.persistence.validation.SqlQueryValidator;
 public abstract class BaseRepository<E extends Persistable> extends JdbcQueries {
 
   private static final Logger log = LoggerFactory.getLogger(BaseRepository.class);
-  private static final String WINDOW_TOTAL_COUNT_ALIAS = "_ge_total_count";
+  private static final String TOTAL_COUNT_ALIAS = "ge_total_count";
 
   private final Class<E> entityType;
-  private volatile Boolean windowCountSupported;
 
   /** Resolves the entity type from the subclass declaration, for example {@code {}} or a DAO. */
   @SuppressWarnings({"exports", "unchecked"})
@@ -342,17 +340,11 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
   }
 
   /**
-   * Fetches a page of entities with the total matching row count. On databases that support {@code
-   * COUNT(*) OVER()} (MariaDB 10.2+, PostgreSQL, MySQL 8+, SQL Server, Oracle, SQLite, H2), this
-   * runs in a single round trip, falling back to {@link #count} only when an out-of-range {@code
-   * offset} returns zero rows. On other databases (such as HSQLDB), it skips the count query when
-   * the page itself reveals the total.
+   * Fetches a page of entities with the total matching row count in one round trip; a page past the
+   * last row costs a second. The total comes from a scalar subquery, which lets the page itself
+   * stop at the limit, unlike {@code COUNT(*) OVER()}. Rows that tie are ordered by primary key.
    */
   public Page<E> queryPage(SqlQuery query, int limit, int offset) {
-    return queryPage(query, limit, offset, entityType());
-  }
-
-  public Page<E> queryPage(SqlQuery query, int limit, int offset, Class<E> cls) {
     requireFragment(query, "queryPage");
     requirePositiveLimit(limit);
     requireNonNegativeOffset(offset);
@@ -364,69 +356,59 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
       throw new IllegalArgumentException(
           "queryPage sets its own limit and offset; omit limit/offset/paginate on the SqlQuery");
     }
-    if (query.hasGrouping()) {
+    SqlQuery filter = query.forCount();
+    if (filter.hasCountUnsafeClauses()) {
       throw new IllegalArgumentException(
-          "queryPage on an entity repository does not support groupBy or having; "
-              + "use JdbcQueries.queryPage for grouped projections");
+          "queryPage on an entity repository supports no groupBy, having, or trailing clause(...);"
+              + " use orderBy, or a projection page for grouped results");
     }
     SqlQueryValidator.assertPlaceholderCount(query);
-    SqlQuery paged = query.copy().paginate(limit, offset);
-    List<String> primaryKeyNames = primaryKeyNames(cls, paged);
-    if (supportsWindowCount()) {
-      String sql =
-          "SELECT "
-              + selectClause(cls, primaryKeyNames)
-              + ", COUNT(*) OVER() AS "
-              + WINDOW_TOTAL_COUNT_ALIAS
-              + " FROM "
-              + deriveEntityName(cls)
-              + " "
-              + paged.sql();
-      Page<E> page =
-          queryPage(
-              sql,
-              paged.values(),
-              PersistableRowMapper.of(cls),
-              WINDOW_TOTAL_COUNT_ALIAS,
-              limit,
-              offset);
-      if (page.isEmpty() && offset > 0) {
-        return new Page<>(page.items(), count(query.forCount(), cls), limit, offset);
-      }
-      return page;
-    }
-    String sql = selectFrom(cls, primaryKeyNames) + " " + paged.sql();
-    List<E> items = queryRows(sql, paged.values(), PersistableRowMapper.of(cls));
-    long totalCount =
-        items.size() < limit && (offset == 0 || !items.isEmpty())
-            ? (long) offset + items.size()
-            : count(query.forCount(), cls);
-    return new Page<>(items, totalCount, limit, offset);
+    Class<E> cls = entityType();
+    List<String> keys = primaryKeyNames(cls, query);
+    SqlQuery paged = query.withKeyOrder(keys).withPaging(limit, offset);
+    String from = " FROM " + deriveEntityName(cls) + " ";
+    // The line break ends a trailing comment in the filter before the parenthesis closes.
+    String sql =
+        "SELECT "
+            + selectClause(cls, keys)
+            + ", (SELECT COUNT(*)"
+            + from
+            + filter.sql()
+            + "\n) AS "
+            + TOTAL_COUNT_ALIAS
+            + from
+            + paged.sql();
+    Object[] values =
+        Stream.concat(Arrays.stream(filter.values()), Arrays.stream(paged.values())).toArray();
+    Page<E> page =
+        fetchPage(
+            SqlQuery.statement(sql, values),
+            PersistableRowMapper.of(cls),
+            limit,
+            offset,
+            TOTAL_COUNT_ALIAS);
+    return page.items().isEmpty() && offset > 0
+        ? new Page<>(page.items(), count(filter, cls), limit, offset)
+        : page;
   }
 
   /**
-   * Fetches up to {@code limit} entities plus a {@code hasNext} flag in a single round trip without
-   * computing a total row count. Works with both {@code offset} and keyset filters.
+   * Fetches up to {@code limit} entities plus a {@code hasNext} flag in one round trip, without a
+   * total row count. Works with an {@code offset} or a keyset filter. Rows of a composed query that
+   * tie are ordered by primary key; a raw fragment must not contain its own {@code LIMIT}.
    */
   public Slice<E> querySlice(SqlQuery query, int limit) {
-    return querySlice(query, limit, entityType());
-  }
-
-  public Slice<E> querySlice(SqlQuery query, int limit, Class<E> cls) {
     requireFragment(query, "querySlice");
     requirePositiveLimit(limit);
+    requireNoLimit(query);
     SqlQueryValidator.assertPlaceholderCount(query);
-    SqlQuery effective = query;
-    if (!query.isRaw()) {
-      if (query.getLimit() != null) {
-        throw new IllegalArgumentException(
-            "querySlice sets its own limit; omit limit/paginate on the SqlQuery");
-      }
-      effective = query.copy().limit(limit + 1);
-    }
-    List<String> primaryKeyNames = primaryKeyNames(cls, effective);
-    String sql = selectFrom(cls, primaryKeyNames) + " " + effective.sql();
-    return querySlice(sql, effective.values(), PersistableRowMapper.of(cls), limit);
+    Class<E> cls = entityType();
+    List<String> keys = primaryKeyNames(cls, query);
+    boolean sortable = !query.isRaw() && !query.forCount().hasCountUnsafeClauses();
+    SqlQuery limited = (sortable ? query.withKeyOrder(keys) : query).withLimit(limit + 1);
+    String sql = selectFrom(cls, keys) + " " + limited.sql();
+    return fetchSlice(
+        SqlQuery.statement(sql, limited.values()), PersistableRowMapper.of(cls), limit);
   }
 
   public boolean exists(Key key) {
@@ -447,9 +429,14 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
 
   public long count(SqlQuery query, Class<E> cls) {
     requireFragment(query, "count");
+    if (query.hasGrouping()) {
+      throw new IllegalArgumentException(
+          "count does not support groupBy or having, which return one count per group; count the"
+              + " grouped query in a SqlQuery.statement(...) instead");
+    }
     if (query.hasCountUnsafeClauses()) {
       throw new IllegalArgumentException(
-          "count does not accept orderBy, groupBy, having, limit, or offset; "
+          "count does not accept orderBy, limit, offset, or a trailing clause(...); "
               + "pass a filter-only query or call query.forCount()");
     }
     SqlQueryValidator.assertPlaceholderCount(query);
@@ -647,42 +634,6 @@ public abstract class BaseRepository<E extends Persistable> extends JdbcQueries 
 
   private static boolean isPostgres(DatabaseMetaData driver) throws SQLException {
     return String.valueOf(driver.getDriverName()).startsWith("PostgreSQL");
-  }
-
-  private boolean supportsWindowCount() {
-    Boolean cached = windowCountSupported;
-    if (cached != null) {
-      return cached;
-    }
-    boolean supported =
-        Boolean.TRUE.equals(
-            jdbc.execute((Connection connection) -> supportsWindowCount(connection.getMetaData())));
-    windowCountSupported = supported;
-    return supported;
-  }
-
-  static boolean supportsWindowCount(DatabaseMetaData metaData) throws SQLException {
-    String product = metaData.getDatabaseProductName();
-    if (product == null) {
-      return false;
-    }
-    String lower = product.toLowerCase(Locale.ROOT);
-    if (lower.contains("hsql")) {
-      return false;
-    }
-    if (lower.contains("mariadb")) {
-      int major = metaData.getDatabaseMajorVersion();
-      int minor = metaData.getDatabaseMinorVersion();
-      return major > 10 || (major == 10 && minor >= 2);
-    }
-    if (lower.contains("mysql")) {
-      return metaData.getDatabaseMajorVersion() >= 8;
-    }
-    return lower.contains("postgres")
-        || lower.contains("h2")
-        || lower.contains("sqlite")
-        || lower.contains("oracle")
-        || lower.contains("sql server");
   }
 
   private BatchStatement buildStatement(E entity, StatementFactory<E> statementFactory) {

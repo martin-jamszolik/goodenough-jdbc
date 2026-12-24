@@ -91,6 +91,8 @@ class NetworkCostTest {
     assertTrips(1, () -> tickets.count(new SqlQuery().where("notes = ?", (Object) null)));
     assertTrips(1, () -> tickets.queryEntity(new SqlQuery().where("notes = ?", (Object) null)));
     assertTrips(1, () -> tickets.querySlice(new SqlQuery().orderBy("id"), 10));
+    assertTrips(1, () -> tickets.queryPage(new SqlQuery().where("id = ?", id), 10, 0));
+    assertTrips(2, () -> tickets.queryPage(new SqlQuery().where("id = ?", id), 10, 50));
     assertTrips(1, () -> tickets.queryOne(new SqlQuery().where("id = ?", id)));
     assertTrips(1, () -> tickets.findById(id));
     assertTrips(1, () -> assertTrue(tickets.exists(Key.of("id", id))));

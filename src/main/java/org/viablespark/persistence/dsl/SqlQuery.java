@@ -32,6 +32,8 @@ public class SqlQuery {
   private static final Pattern WHERE = Pattern.compile("WHERE\\b", Pattern.CASE_INSENSITIVE);
   private static final Pattern TRAILING_CLAUSE =
       Pattern.compile("(GROUP\\s+BY|HAVING|ORDER\\s+BY|LIMIT)\\b", Pattern.CASE_INSENSITIVE);
+  private static final Pattern DESCENDING =
+      Pattern.compile("\\bDESC(\\s+NULLS\\s+\\w+)?\\s*$", Pattern.CASE_INSENSITIVE);
   private static final Pattern DISJUNCTION =
       Pattern.compile("\\b(OR|XOR)\\b|\\|\\|", Pattern.CASE_INSENSITIVE);
 
@@ -302,6 +304,45 @@ public class SqlQuery {
     return new SqlQuery(this);
   }
 
+  /**
+   * Returns a copy limited to {@code maxRows}, keeping any {@code OFFSET}. Raw SQL gets the clause
+   * appended, so SQL that already has its own {@code LIMIT} fails instead of hiding rows.
+   */
+  public SqlQuery withLimit(int maxRows) {
+    return mode == Mode.RAW ? appended("LIMIT " + maxRows) : copy().limit(maxRows);
+  }
+
+  /** Returns a copy with this {@code LIMIT} and {@code OFFSET}, like {@link #withLimit}. */
+  public SqlQuery withPaging(int maxRows, int startAt) {
+    return mode == Mode.RAW
+        ? appended("LIMIT " + maxRows + " OFFSET " + startAt)
+        : copy().paginate(maxRows, startAt);
+  }
+
+  private SqlQuery appended(String clause) {
+    return new SqlQuery(rawSql + "\n" + clause, rawValues, kind);
+  }
+
+  /**
+   * Returns a copy of this composed query that also sorts by the key columns it does not mention,
+   * in the direction of the last sort. Rows that tie would otherwise have no fixed order, so pages
+   * could repeat or skip them.
+   */
+  public SqlQuery withKeyOrder(List<String> keyColumns) {
+    ensureComposable();
+    SqlQuery copy = copy();
+    List<String> sorts = orderClauses.stream().map(OrderBy::render).toList();
+    boolean descending = !sorts.isEmpty() && DESCENDING.matcher(sorts.get(sorts.size() - 1)).find();
+    for (String column : keyColumns) {
+      Pattern mention =
+          Pattern.compile("(?<!\\w)" + Pattern.quote(column) + "(?!\\w)", Pattern.CASE_INSENSITIVE);
+      if (sorts.stream().noneMatch(sort -> mention.matcher(sort).find())) {
+        copy.orderBy(column, descending ? Direction.DESC : Direction.ASC);
+      }
+    }
+    return copy;
+  }
+
   /** Returns a copy of this composed query with {@code LIMIT} and {@code OFFSET} cleared. */
   public SqlQuery withoutPaging() {
     ensureComposable();
@@ -347,7 +388,10 @@ public class SqlQuery {
    * {@code LIMIT}, or {@code OFFSET}) that make {@code SELECT COUNT(*)} wrong or invalid.
    */
   public boolean hasCountUnsafeClauses() {
-    return !orderClauses.isEmpty() || hasPaging() || hasGrouping();
+    return !orderClauses.isEmpty()
+        || hasPaging()
+        || hasGrouping()
+        || bodyClauses.stream().anyMatch(clause -> startsWith(TRAILING_CLAUSE, clause.clause()));
   }
 
   public SqlQuery primaryKey(String pkName) {

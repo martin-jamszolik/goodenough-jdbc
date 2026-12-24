@@ -111,6 +111,7 @@ Modern ORM frameworks like [KTorm](https://www.ktorm.org/), [Django](https://doc
 - Collection-valued relationships are ignored by convention and loaded explicitly.
 - Schema validation helpers for catching mapping drift early.
 - Optimistic locking with `@Version`, and `updateWhere` / `deleteWhere` that refuse to run unfiltered.
+- Pages with a total count in one round trip (`queryPage`), or without one (`querySlice`).
 - `scope(...)` filters, for example for tenants, that no later `orWhere` can widen.
 - Ambiguous foreign keys fail with the exact fix instead of writing to the wrong column.
 - [Performance](docs/performance.md): round trips per call compared with `JdbcTemplate`, and how to
@@ -315,6 +316,17 @@ Key Methods:
 
 Legacy `SqlQuery.raw()` works in either context for compatibility. Prefer `statement()` and
 `fragment()` in new code so context mistakes are rejected before execution.
+
+### Paging
+
+```java
+SqlQuery open = new SqlQuery().where("status = ?", "OPEN").orderBy("created_at");
+Page<Contractor> page = contractorRepository.queryPage(open, 25, 50);  // items, totalCount, hasNext()
+Slice<Contractor> slice = contractorRepository.querySlice(open, 25);   // items, hasNext
+```
+
+Both add `LIMIT` and `OFFSET` for you and order ties by primary key. For projections, pass a statement
+that selects the total as `total_count`; see [Performance](docs/performance.md#pages-with-a-total).
 
 ### Batch Operations
 

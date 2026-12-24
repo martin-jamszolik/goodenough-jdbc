@@ -124,6 +124,17 @@ final class PlainSql {
     return jdbc.query(SELECT + "WHERE item_key > ? ORDER BY item_key LIMIT " + limit, MAPPER, 0);
   }
 
+  List<Item> pageWithTotal(int limit) {
+    return jdbc.query(
+        SELECT.replace(
+                " FROM", ",(SELECT COUNT(*) FROM ge_perf_item WHERE item_key > ?) total FROM")
+            + "WHERE item_key > ? ORDER BY item_key LIMIT "
+            + limit,
+        MAPPER,
+        0,
+        0);
+  }
+
   Item findByHand(long key) {
     return jdbc.queryForObject(
         SELECT + "WHERE item_key = ?", (rs, row) -> mapByHand(rs, new Item()), key);

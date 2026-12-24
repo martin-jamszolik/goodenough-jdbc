@@ -123,10 +123,13 @@ public class JdbcQueries {
    * example {@code COUNT(*) OVER() AS total_count}) and maps each row to a DTO or record without
    * requiring a {@code totalCount} field on the projection type.
    *
-   * <p>For composed {@link SqlQuery} statements, {@code LIMIT} and {@code OFFSET} are applied
-   * automatically. For raw {@link SqlQuery#statement} queries, include the database's paging clause
-   * in the SQL. If an out-of-range {@code offset} yields zero rows, {@code totalCount} is reported
-   * as {@code 0}.
+   * <p>{@code LIMIT} and {@code OFFSET} are added to the query, so it must not contain its own. A
+   * page past the last row has no row to carry the total, so it costs a second query.
+   *
+   * <p>{@code COUNT(*) OVER()} makes the database build every matching row before it applies the
+   * limit. For large results without grouping, a scalar subquery with the same filter is faster:
+   * {@code (SELECT COUNT(*) FROM t WHERE ...) AS total_count}. Sort by a unique column last, or
+   * rows that tie may repeat or go missing between pages.
    *
    * @param query complete SQL statement including a {@code total_count} column
    * @param projectionType target DTO/record class
@@ -194,22 +197,28 @@ public class JdbcQueries {
       throw new IllegalArgumentException("Total count column name must not be blank");
     }
     SqlQueryValidator.assertPlaceholderCount(query);
-    SqlQuery effective = query;
-    if (!query.isRaw()) {
-      if (query.hasPaging()) {
-        throw new IllegalArgumentException(
-            "queryPage sets its own limit and offset; omit limit/offset/paginate on the SqlQuery");
-      }
-      effective = query.copy().paginate(limit, offset);
+    if (query.hasPaging()) {
+      throw new IllegalArgumentException(
+          "queryPage sets its own limit and offset; omit limit/offset/paginate on the SqlQuery");
     }
-    return queryPage(effective.sql(), effective.values(), mapper, totalCountColumn, limit, offset);
+    Page<T> page =
+        fetchPage(query.withPaging(limit, offset), mapper, limit, offset, totalCountColumn);
+    if (!page.items().isEmpty() || offset == 0) {
+      return page;
+    }
+    SqlQuery firstRow = (query.isRaw() ? query : query.forCount()).withLimit(1);
+    long totalCount =
+        jdbc.query(
+            firstRow.sql(),
+            (ResultSetExtractor<Long>) rs -> rs.next() ? readTotalCount(rs, totalCountColumn) : 0L,
+            BoundNull.replaceNulls(firstRow.values()));
+    return new Page<>(page.items(), totalCount, limit, offset);
   }
 
   /**
    * Executes a statement and returns up to {@code limit} projected rows plus a {@code hasNext}
-   * flag, without computing a total row count. For composed {@link SqlQuery} statements, {@code
-   * LIMIT (limit + 1)} is applied automatically (preserving any {@code OFFSET} or keyset filter).
-   * For raw statements, request {@code limit + 1} rows in the SQL.
+   * flag, without computing a total row count. {@code LIMIT (limit + 1)} is added to the query,
+   * preserving any {@code OFFSET} or keyset filter, so it must not contain its own limit.
    *
    * @param query complete SQL statement
    * @param projectionType target DTO/record class
@@ -236,15 +245,8 @@ public class JdbcQueries {
     Objects.requireNonNull(mapper, "RowMapper must not be null");
     requirePositiveLimit(limit);
     SqlQueryValidator.assertPlaceholderCount(query);
-    SqlQuery effective = query;
-    if (!query.isRaw()) {
-      if (query.getLimit() != null) {
-        throw new IllegalArgumentException(
-            "querySlice sets its own limit; omit limit/paginate on the SqlQuery");
-      }
-      effective = query.copy().limit(limit + 1);
-    }
-    return querySlice(effective.sql(), effective.values(), mapper, limit);
+    requireNoLimit(query);
+    return fetchSlice(query.withLimit(limit + 1), mapper, limit);
   }
 
   protected <T> Optional<T> singleResult(List<T> results, String sql) {
@@ -274,34 +276,38 @@ public class JdbcQueries {
     return jdbc.query(sql, forOneQuery(mapper), BoundNull.replaceNulls(values));
   }
 
-  protected <T> Page<T> queryPage(
-      String sql,
-      Object[] values,
-      RowMapper<T> mapper,
-      String totalCountColumn,
-      int limit,
-      int offset) {
+  /** Runs a query that already has its paging clauses. */
+  <T> Page<T> fetchPage(
+      SqlQuery paged, RowMapper<T> mapper, int limit, int offset, String totalCountColumn) {
     return jdbc.query(
-        sql,
+        paged.sql(),
         (ResultSetExtractor<Page<T>>)
             rs -> mapPage(rs, forOneQuery(mapper), totalCountColumn, limit, offset),
-        BoundNull.replaceNulls(values));
+        BoundNull.replaceNulls(paged.values()));
   }
 
-  protected <T> Slice<T> querySlice(String sql, Object[] values, RowMapper<T> mapper, int limit) {
+  /** Runs a query that already asks for one row more than the slice holds. */
+  <T> Slice<T> fetchSlice(SqlQuery limited, RowMapper<T> mapper, int limit) {
     return jdbc.query(
-        sql,
+        limited.sql(),
         (ResultSetExtractor<Slice<T>>) rs -> mapSlice(rs, forOneQuery(mapper), limit),
-        BoundNull.replaceNulls(values));
+        BoundNull.replaceNulls(limited.values()));
   }
 
-  protected static void requirePositiveLimit(int limit) {
+  static void requireNoLimit(SqlQuery query) {
+    if (query.getLimit() != null) {
+      throw new IllegalArgumentException(
+          "querySlice sets its own limit; omit limit/paginate on the SqlQuery");
+    }
+  }
+
+  static void requirePositiveLimit(int limit) {
     if (limit <= 0) {
       throw new IllegalArgumentException("Limit must be positive");
     }
   }
 
-  protected static void requireNonNegativeOffset(int offset) {
+  static void requireNonNegativeOffset(int offset) {
     if (offset < 0) {
       throw new IllegalArgumentException("Offset must be non-negative");
     }
@@ -338,12 +344,7 @@ public class JdbcQueries {
     int rowNum = 0;
     while (rs.next()) {
       if (rowNum == 0) {
-        int totalIdx = findColumnIndex(rs, totalCountColumn);
-        if (totalIdx < 0) {
-          throw new SQLException(
-              "Total count column '" + totalCountColumn + "' not present in result set");
-        }
-        totalCount = rs.getLong(totalIdx);
+        totalCount = readTotalCount(rs, totalCountColumn);
       }
       items.add(mapper.mapRow(rs, rowNum++));
     }
@@ -362,6 +363,14 @@ public class JdbcQueries {
       items.add(mapper.mapRow(rs, rowNum++));
     }
     return new Slice<>(items, limit, hasNext);
+  }
+
+  private static long readTotalCount(ResultSet rs, String column) throws SQLException {
+    int index = findColumnIndex(rs, column);
+    if (index < 0) {
+      throw new SQLException("Total count column '" + column + "' not present in result set");
+    }
+    return rs.getLong(index);
   }
 
   private static int findColumnIndex(ResultSet rs, String columnName) throws SQLException {

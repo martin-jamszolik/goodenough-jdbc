@@ -12,7 +12,7 @@ Measured on MariaDB 10.2 with Connector/J 3.5.9 behind a simulated 20 ms round t
 |---|---|---|
 | `save`, `updateFields`, `updateWhere` | 1 | 1, or 2 when a value is `null` |
 | `findById`, `get`, `queryEntity`, `queryOne`, `querySlice`, `exists`, `count`, `delete` | 1 | 1 |
-| `queryPage` (with total count) | 1 (uses `COUNT(*) OVER()`) | 2 (`SELECT` + `COUNT(*)`) |
+| `queryPage` | 1, or 2 past the last row | 1 with the total in the same statement, otherwise 2 |
 | `insertAll`, `updateAll`, 100 rows with `null` values | 1 | 2 |
 | `updateAll`, `deleteAll` with `@Version`, 100 rows | 1 on MariaDB and PostgreSQL, otherwise 1 per row | 1 to 2, unchecked |
 | `saveAll`, 100 rows | 100 | 100 |
@@ -50,6 +50,22 @@ on every row and catches an exception for each `snake_case` column.
 
 `PersistableRowMapper.of(...)` finds its columns once per query inside `query`, `queryRows`, and
 `queryRow`. Called by hand from another mapper, it has to look them up for each row.
+
+## Pages with a total
+
+Entity `queryPage` reads the total with a scalar subquery. `COUNT(*) OVER()` also takes one trip, but
+the database then builds every matching row before it applies the limit. Medians for 25 rows with a
+20 ms round trip:
+
+| Matching rows | Subquery | `COUNT(*) OVER()` | Two queries |
+|---|---|---|---|
+| 501, MariaDB 10.2 | 22 ms | 22 ms | 42 ms |
+| 20,079, MariaDB 10.2 | 23 ms | 48 ms | 44 ms |
+| 256,000, MariaDB 10.2 | 37 ms | 355 ms | 58 ms |
+| 256,000, PostgreSQL 19 | 27 ms | 81 ms | 48 ms |
+
+Use the subquery form in projection SQL too, and keep `COUNT(*) OVER()` for grouped results. When the
+screen only needs "next", `querySlice` skips the count.
 
 ## Around the call
 

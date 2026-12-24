@@ -252,7 +252,7 @@ List<MyEntity> results = repository.queryEntity(
     MyEntity.class
 );
 
-// Single-trip pagination with total count (uses COUNT(*) OVER() on MariaDB 10.2+, Postgres, MySQL 8+, etc.)
+// Page with total count, in one round trip. Ties are ordered by primary key automatically.
 Page<MyEntity> page = repository.queryPage(
     new SqlQuery()
         .scope("tenant_id = ?", tenantId)
@@ -262,7 +262,7 @@ Page<MyEntity> page = repository.queryPage(
     40  // offset
 );
 
-// Single-trip slice without COUNT(*) (works with offset or keyset WHERE)
+// "Next" only, no total: works with offset or a keyset WHERE
 Slice<MyEntity> slice = repository.querySlice(
     new SqlQuery()
         .scope("tenant_id = ?", tenantId)
@@ -271,13 +271,16 @@ Slice<MyEntity> slice = repository.querySlice(
     20
 );
 
-// Single-trip projection page: include COUNT(*) OVER() AS total_count; DTO stays clean
+// Projection page: select the total as total_count; the DTO does not need that field.
+// Repeat the filter in the subquery, and sort by a unique column last.
 Page<MySummary> summaryPage = repository.queryPage(
-    new SqlQuery()
-        .selectColumns("id", "display_name AS name", "COUNT(*) OVER() AS total_count")
-        .from("my_entity")
-        .where("status = ?", "active")
-        .orderBy("id"),
+    SqlQuery.statement(
+        """
+        SELECT id, display_name AS name,
+               (SELECT COUNT(*) FROM my_entity WHERE status = ?) AS total_count
+        FROM my_entity WHERE status = ? ORDER BY display_name, id
+        """,
+        "active", "active"),
     MySummary.class,
     20,
     40
@@ -344,8 +347,10 @@ SqlQuery.statement("SELECT * FROM t1 INNER JOIN t2 ON ... WHERE x > ?", value);
 ```
 
 `SqlQuery` instances are mutable — use `copy()` (or `withoutPaging()` / `forCount()`) before branching.
+`queryPage` and `querySlice` add `LIMIT`/`OFFSET` themselves, to raw SQL too: never write your own.
+Use `COUNT(*) OVER() AS total_count` only for grouped pages; it is slow on large ungrouped results.
 Entity operations (`queryEntity`, `queryOne`, `queryPage`, `querySlice`, `count`) accept **fragments** only.
-`count(...)` rejects `orderBy`, `groupBy`, `having`, `limit`, and `offset` — call `query.forCount()`.
+`count(...)` rejects sorting and paging (call `query.forCount()`) and grouping (write a statement).
 Custom-row and projection operations (`query`, `queryRows`, `queryRow`, `queryProjection`,
 `queryProjectionOne`, `JdbcQueries.queryPage`, `JdbcQueries.querySlice`) accept **complete statements** only.
 
