@@ -115,7 +115,7 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
     }
   }
 
-  /** Column positions of one result set; -1 when absent. */
+  /** Column positions of one result set; -1 when absent or not mapped. */
   private record Columns(int[] keys, int[] named, int[] references, int[] labels) {}
 
   /** Rejects an ambiguous reference column, unless the property is skipped anyway. */
@@ -192,7 +192,7 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
     ResultSetMetaData metaData = rs.getMetaData();
     String[] labels = new String[metaData.getColumnCount()];
     for (int i = 0; i < labels.length; i++) {
-      labels[i] = metaData.getColumnLabel(i + 1);
+      labels[i] = JdbcUtils.lookupColumnName(metaData, i + 1);
     }
     Columns columns =
         new Columns(
@@ -219,7 +219,7 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
         .mapToInt(
             name -> {
               for (int i = 0; i < labels.length; i++) {
-                if (name.equalsIgnoreCase(labels[i])) {
+                if (!name.isBlank() && name.equalsIgnoreCase(labels[i])) {
                   return i + 1;
                 }
               }

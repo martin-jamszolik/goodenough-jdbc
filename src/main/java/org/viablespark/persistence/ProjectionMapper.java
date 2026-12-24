@@ -42,22 +42,17 @@ import org.springframework.util.StringUtils;
  */
 final class ProjectionMapper<T> implements RowMapper<T> {
 
-  private static final ClassValue<RowMapper<?>> SPRING_MAPPERS =
+  private static final ClassValue<Plan<?>> PLANS =
       new ClassValue<>() {
         @Override
-        protected RowMapper<?> computeValue(Class<?> type) {
-          return BeanUtils.isSimpleProperty(type)
-              ? SingleColumnRowMapper.newInstance(type)
-              : DataClassRowMapper.newInstance(type);
+        protected Plan<?> computeValue(Class<?> type) {
+          return plan(type);
         }
       };
-  private static final ClassValue<List<Parameter>> PARAMETERS =
-      new ClassValue<>() {
-        @Override
-        protected List<Parameter> computeValue(Class<?> type) {
-          return constructorParameters(type);
-        }
-      };
+
+  /** Either Spring's reusable mapper, or what this mapper needs to call the constructor. */
+  private record Plan<T>(
+      RowMapper<T> springMapper, Constructor<T> constructor, List<Parameter> parameters) {}
 
   private record Parameter(String name, TypeDescriptor descriptor, boolean simple) {}
 
@@ -66,26 +61,32 @@ final class ProjectionMapper<T> implements RowMapper<T> {
   private final SimpleTypeConverter converter = new SimpleTypeConverter();
   private int[] columns;
 
-  private ProjectionMapper(Class<T> type, List<Parameter> parameters) {
-    this.constructor = BeanUtils.getResolvableConstructor(type);
-    this.parameters = parameters;
+  private ProjectionMapper(Plan<T> plan) {
+    this.constructor = plan.constructor();
+    this.parameters = plan.parameters();
     this.converter.setConversionService(DefaultConversionService.getSharedInstance());
   }
 
   /** Returns a mapper for one query; Spring's own mapper handles simple types and mutable beans. */
   @SuppressWarnings("unchecked")
   static <T> RowMapper<T> of(Class<T> type) {
-    RowMapper<T> springMapper = (RowMapper<T>) SPRING_MAPPERS.get(type);
-    if (springMapper instanceof SingleColumnRowMapper<T>) {
-      return springMapper;
+    Plan<T> plan = (Plan<T>) PLANS.get(type);
+    return plan.springMapper() != null ? plan.springMapper() : new ProjectionMapper<>(plan);
+  }
+
+  private static <T> Plan<T> plan(Class<T> type) {
+    if (BeanUtils.isSimpleProperty(type)) {
+      return new Plan<>(SingleColumnRowMapper.newInstance(type), null, List.of());
     }
-    List<Parameter> parameters = PARAMETERS.get(type);
-    return parameters.isEmpty() ? springMapper : new ProjectionMapper<>(type, parameters);
+    Constructor<T> constructor = BeanUtils.getResolvableConstructor(type);
+    List<Parameter> parameters = parameters(type, constructor);
+    return parameters.isEmpty()
+        ? new Plan<>(DataClassRowMapper.newInstance(type), null, List.of())
+        : new Plan<>(null, constructor, parameters);
   }
 
   /** Empty when the type also has setters outside its constructor, or no constructor arguments. */
-  private static List<Parameter> constructorParameters(Class<?> type) {
-    Constructor<?> constructor = BeanUtils.getResolvableConstructor(type);
+  private static List<Parameter> parameters(Class<?> type, Constructor<?> constructor) {
     if (constructor.getParameterCount() == 0) {
       return List.of();
     }
@@ -130,7 +131,7 @@ final class ProjectionMapper<T> implements RowMapper<T> {
     ResultSetMetaData metaData = rs.getMetaData();
     Map<String, Integer> positions = new HashMap<>();
     for (int i = 1; i <= metaData.getColumnCount(); i++) {
-      positions.putIfAbsent(metaData.getColumnLabel(i).toLowerCase(Locale.US), i);
+      positions.putIfAbsent(JdbcUtils.lookupColumnName(metaData, i).toLowerCase(Locale.US), i);
     }
     int[] found = new int[parameters.size()];
     for (int i = 0; i < found.length; i++) {

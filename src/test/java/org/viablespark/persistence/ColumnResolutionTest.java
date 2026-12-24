@@ -14,10 +14,16 @@
 package org.viablespark.persistence;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import java.beans.ConstructorProperties;
 import java.math.BigDecimal;
+import java.sql.ResultSet;
+import java.sql.ResultSetMetaData;
+import java.sql.SQLException;
 import java.time.LocalDate;
 import java.util.List;
 import java.util.Optional;
@@ -102,6 +108,45 @@ class ColumnResolutionTest {
     }
   }
 
+  @Test
+  void referenceWithoutLabelIgnoresUnnamedColumns() throws SQLException {
+    ResultSet rs = row(new String[] {"id", "", "maker_id"}, new String[] {"id", "", "maker_id"});
+    when(rs.getObject(1)).thenReturn(1L);
+    when(rs.getString(2)).thenReturn("unrelated");
+    when(rs.getObject(3)).thenReturn(7L);
+
+    RefValue maker = PersistableRowMapper.of(LabelFree.class).mapRow(rs, 0).getMaker();
+
+    assertEquals(7L, maker.referenceValue());
+    assertNull(maker.getValue());
+  }
+
+  @Test
+  void columnNamesReplaceMissingLabels() throws SQLException {
+    ResultSet rs = row(new String[] {null, ""}, new String[] {"id", "part_name"});
+    when(rs.getObject(1)).thenReturn(3L);
+    when(rs.getInt(1)).thenReturn(3);
+    when(rs.getString(2)).thenReturn("nut");
+    when(rs.getObject(2)).thenReturn("nut");
+
+    assertEquals(new Name(3, "nut"), ProjectionMapper.of(Name.class).mapRow(rs, 0));
+    Tag tag = PersistableRowMapper.of(Tag.class).mapRow(rs, 0);
+    assertEquals("nut", tag.getText());
+    assertEquals(3L, tag.getRefs().primary().getValue());
+  }
+
+  private static ResultSet row(String[] labels, String[] names) throws SQLException {
+    ResultSet rs = mock(ResultSet.class);
+    ResultSetMetaData metaData = mock(ResultSetMetaData.class);
+    when(rs.getMetaData()).thenReturn(metaData);
+    when(metaData.getColumnCount()).thenReturn(labels.length);
+    for (int i = 0; i < labels.length; i++) {
+      when(metaData.getColumnLabel(i + 1)).thenReturn(labels[i]);
+      when(metaData.getColumnName(i + 1)).thenReturn(names[i]);
+    }
+    return rs;
+  }
+
   private <T> void assertSameAsSpring(String sql, Class<T> type) {
     List<T> expected = jdbc.query(sql, DataClassRowMapper.newInstance(type));
     assertEquals(expected, queries.queryProjection(SqlQuery.statement(sql), type));
@@ -181,6 +226,34 @@ class ColumnResolutionTest {
     }
 
     public void setMaker(Maker maker) {
+      this.maker = maker;
+    }
+  }
+
+  @PrimaryKey("id")
+  public static class Tag extends Model {
+    private String text;
+
+    @Named("part_name")
+    public String getText() {
+      return text;
+    }
+
+    public void setText(String text) {
+      this.text = text;
+    }
+  }
+
+  @PrimaryKey("id")
+  public static class LabelFree extends Model {
+    private RefValue maker;
+
+    @Ref("maker_id")
+    public RefValue getMaker() {
+      return maker;
+    }
+
+    public void setMaker(RefValue maker) {
       this.maker = maker;
     }
   }
