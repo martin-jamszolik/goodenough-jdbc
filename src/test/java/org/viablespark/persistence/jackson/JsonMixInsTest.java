@@ -21,18 +21,25 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.fasterxml.jackson.databind.JsonMappingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.exc.MismatchedInputException;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.viablespark.persistence.Key;
 import org.viablespark.persistence.Model;
 import org.viablespark.persistence.Persistable;
+import org.viablespark.persistence.RefValue;
 import org.viablespark.persistence.dsl.PrimaryKey;
+import org.viablespark.persistence.dsl.Ref;
+import tools.jackson.databind.json.JsonMapper;
 
 class JsonMixInsTest {
 
   @PrimaryKey("id")
   static class Customer extends Model {
     private String name;
+
+    @Ref(value = "org_id", label = "org_name")
+    private RefValue organization;
 
     public String getName() {
       return name;
@@ -41,16 +48,33 @@ class JsonMixInsTest {
     public void setName(String name) {
       this.name = name;
     }
+
+    public RefValue getOrganization() {
+      return organization;
+    }
+
+    public void setOrganization(RefValue organization) {
+      this.organization = organization;
+    }
   }
 
-  private ObjectMapper optInMapper() {
+  private ObjectMapper jackson2OptIn() {
     return new ObjectMapper()
         .addMixIn(Persistable.class, PersistableJsonMixIn.class)
-        .addMixIn(Key.class, KeyJsonMixIn.class);
+        .addMixIn(Key.class, KeyJsonMixIn.class)
+        .addMixIn(RefValue.class, RefValueJsonMixIn.class);
+  }
+
+  private JsonMapper jackson3OptIn() {
+    return JsonMapper.builder()
+        .addMixIn(Persistable.class, PersistableJsonMixIn.class)
+        .addMixIn(Key.class, KeyJsonMixIn.class)
+        .addMixIn(RefValue.class, RefValueJsonMixIn.class)
+        .build();
   }
 
   @Test
-  void defaultMapperLeavesExistingBehaviorUntouched() throws Exception {
+  void defaultJackson2LeavesExistingBehaviorUntouched() throws Exception {
     ObjectMapper mapper = new ObjectMapper();
 
     Customer numeric = new Customer();
@@ -67,15 +91,26 @@ class JsonMixInsTest {
     Customer stringKeyed = new Customer();
     stringKeyed.setRefs(Key.of("id", "cust-1"));
     assertThrows(JsonMappingException.class, () -> mapper.writeValueAsString(stringKeyed));
+
+    // Without RefValueJsonMixIn, non-numeric RefValue fails both serialization and deserialization.
+    RefValue stringRef = RefValue.of("Org", "org_id", "org-abc");
+    assertThrows(JsonMappingException.class, () -> mapper.writeValueAsString(stringRef));
+    assertThrows(
+        MismatchedInputException.class,
+        () ->
+            mapper.readValue(
+                "{\"value\":\"Org\",\"ref\":{\"key\":\"org_id\",\"value\":\"org-abc\"}}",
+                RefValue.class));
   }
 
   @Test
-  void optInMixInsRoundTripNumericKeyAndKeepRefs() throws Exception {
-    ObjectMapper mapper = optInMapper();
+  void jackson2OptInMixInsRoundTripNumericStringUuidCompositeAndRefValue() throws Exception {
+    ObjectMapper mapper = jackson2OptIn();
 
     Customer original = new Customer();
     original.setRefs(Key.of("id", 42L));
     original.setName("Acme");
+    original.setOrganization(RefValue.of("North", "org_id", "org-abc"));
 
     String json = mapper.writeValueAsString(original);
     JsonNode node = mapper.readTree(json);
@@ -89,26 +124,54 @@ class JsonMixInsTest {
     assertFalse(restored.isNew());
     assertEquals(42L, restored.getRefs().value("id", Long.class));
     assertEquals("Acme", restored.getName());
-  }
-
-  @Test
-  void optInMixInsRoundTripStringUuidAndCompositeKeys() throws Exception {
-    ObjectMapper mapper = optInMapper();
-
-    Customer stringCustomer = new Customer();
-    stringCustomer.setRefs(Key.of("id", "cust-abc"));
-    stringCustomer.setName("String Co");
-    Customer restoredString =
-        mapper.readValue(mapper.writeValueAsString(stringCustomer), Customer.class);
-    assertEquals("cust-abc", restoredString.getRefs().value("id", String.class));
+    assertEquals("org-abc", restored.getOrganization().asString());
+    assertEquals("North", restored.getOrganization().getValue());
 
     UUID uuid = UUID.randomUUID();
     Customer uuidCustomer = new Customer();
     uuidCustomer.setRefs(Key.of("id", uuid));
-    uuidCustomer.setName("UUID Co");
+    uuidCustomer.setOrganization(RefValue.ofId(uuid, "UUID Org"));
     Customer restoredUuid =
         mapper.readValue(mapper.writeValueAsString(uuidCustomer), Customer.class);
     assertEquals(uuid, UUID.fromString(restoredUuid.getRefs().value("id", String.class)));
+    assertEquals(uuid, UUID.fromString(restoredUuid.getOrganization().asString()));
+
+    Key composite = Key.of("tenant", "t1").add("seq", 7L);
+    Key restoredComposite = mapper.readValue(mapper.writeValueAsString(composite), Key.class);
+    assertEquals("t1", restoredComposite.value("tenant", String.class));
+    assertEquals(7L, restoredComposite.value("seq", Long.class));
+  }
+
+  @Test
+  void jackson3OptInMixInsRoundTripNumericStringUuidCompositeAndRefValue() {
+    JsonMapper mapper = jackson3OptIn();
+
+    Customer original = new Customer();
+    original.setRefs(Key.of("id", 42L));
+    original.setName("Acme");
+    original.setOrganization(RefValue.of("North", "org_id", "org-abc"));
+
+    String json = mapper.writeValueAsString(original);
+    tools.jackson.databind.JsonNode node = mapper.readTree(json);
+    assertFalse(node.has("new"));
+    assertFalse(node.has("identifier"));
+    assertFalse(node.has("id"));
+    assertTrue(node.has("refs"));
+
+    Customer restored = mapper.readValue(json, Customer.class);
+    assertFalse(restored.isNew());
+    assertEquals(42L, restored.getRefs().value("id", Long.class));
+    assertEquals("org-abc", restored.getOrganization().asString());
+    assertEquals("North", restored.getOrganization().getValue());
+
+    UUID uuid = UUID.randomUUID();
+    Customer uuidCustomer = new Customer();
+    uuidCustomer.setRefs(Key.of("id", uuid));
+    uuidCustomer.setOrganization(RefValue.ofId(uuid, "UUID Org"));
+    Customer restoredUuid =
+        mapper.readValue(mapper.writeValueAsString(uuidCustomer), Customer.class);
+    assertEquals(uuid, UUID.fromString(restoredUuid.getRefs().value("id", String.class)));
+    assertEquals(uuid, UUID.fromString(restoredUuid.getOrganization().asString()));
 
     Key composite = Key.of("tenant", "t1").add("seq", 7L);
     Key restoredComposite = mapper.readValue(mapper.writeValueAsString(composite), Key.class);

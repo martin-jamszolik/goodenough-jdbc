@@ -49,6 +49,7 @@ dependencies {
     testImplementation("org.springframework:spring-jdbc:$springFrameworkVersion")
     testImplementation("org.springframework:spring-test:$springFrameworkVersion")
     testImplementation("com.fasterxml.jackson.core:jackson-databind:2.21.7")
+    testImplementation("tools.jackson.core:jackson-databind:3.1.8")
     testImplementation("ch.qos.logback:logback-classic:1.5.20")
     testImplementation("org.mockito:mockito-core:5.20.0")
 
@@ -104,7 +105,7 @@ spotless {
 }
 
 tasks.named("check") {
-    dependsOn("spotlessCheck", "jacocoTestCoverageVerification")
+    dependsOn("spotlessCheck", "jacocoTestCoverageVerification", "compileIntegrationTestJava")
 }
 
 

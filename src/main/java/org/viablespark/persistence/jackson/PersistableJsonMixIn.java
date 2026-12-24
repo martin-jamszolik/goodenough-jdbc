@@ -21,6 +21,12 @@ import com.fasterxml.jackson.annotation.JsonIgnore;
  * ({@code isNew}, {@code identifier}) and {@code id} (which throws {@link IllegalStateException}
  * for UUID and String keys).
  *
+ * <p>Note: Because Jackson applies interface mix-ins to subclasses, registering this mix-in on
+ * {@code Persistable.class} also ignores {@code getId()}/{@code setId(...)} on entities that
+ * override {@code Persistable.getId()} with their own domain field. Prefer distinct column property
+ * names (e.g., {@code empId}) or register a subclass-specific mix-in if you need {@code id}
+ * exposed.
+ *
  * <p>Has no effect unless explicitly registered:
  *
  * <pre>{@code
@@ -50,10 +56,26 @@ public interface PersistableJsonMixIn {
   Object getIdentifier();
 
   /**
+   * Ignores {@code setIdentifier(...)} during JSON deserialization.
+   *
+   * @param value never called by Jackson
+   */
+  @JsonIgnore
+  void setIdentifier(Object value);
+
+  /**
    * Hides {@code getId()}, which throws {@link IllegalStateException} on UUID and String keys.
    *
    * @return never called by Jackson
    */
   @JsonIgnore
   Long getId();
+
+  /**
+   * Ignores {@code setId(...)} during JSON deserialization.
+   *
+   * @param value never called by Jackson
+   */
+  @JsonIgnore
+  void setId(Long value);
 }

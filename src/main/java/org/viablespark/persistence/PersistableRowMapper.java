@@ -206,6 +206,34 @@ public class PersistableRowMapper<E extends Persistable> implements RowMapper<E>
       }
     }
 
+    if (asType == java.time.LocalDateTime.class) {
+      if (value instanceof java.sql.Timestamp timestamp) {
+        return timestamp.toLocalDateTime();
+      }
+      if (value instanceof java.sql.Date date) {
+        return date.toLocalDate().atStartOfDay();
+      }
+      if (value instanceof java.time.LocalDateTime) {
+        return value;
+      }
+    }
+
+    if (asType == java.time.LocalTime.class) {
+      if (value instanceof java.sql.Time time) {
+        return time.toLocalTime();
+      }
+      if (value instanceof java.sql.Timestamp timestamp) {
+        return timestamp.toLocalDateTime().toLocalTime();
+      }
+      if (value instanceof java.time.LocalTime) {
+        return value;
+      }
+    }
+
+    if (asType == java.util.UUID.class && value instanceof String stringValue) {
+      return java.util.UUID.fromString(stringValue);
+    }
+
     return value;
   }
 

@@ -122,7 +122,7 @@ public class JdbcQueries {
       throw new IllegalStateException(
           String.format("Expected a single result for SQL [%s] but found %d", sql, results.size()));
     }
-    return Optional.of(results.get(0));
+    return Optional.ofNullable(results.get(0));
   }
 
   protected <T> List<T> queryAtMostTwo(String sql, RowMapper<T> mapper, Object... args) {

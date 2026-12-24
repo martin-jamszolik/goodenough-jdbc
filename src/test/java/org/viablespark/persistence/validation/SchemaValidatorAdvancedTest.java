@@ -182,9 +182,12 @@ class SchemaValidatorAdvancedTest {
     when(mockColumnResultSet.next()).thenReturn(true).thenReturn(false);
     when(mockColumnResultSet.getString("COLUMN_NAME")).thenReturn("ID");
 
-    // Should skip blank Ref values
-    assertDoesNotThrow(
-        () -> SchemaValidator.assertMappings(mockDataSource, RefValueBlankRefEntity.class));
+    // Blank @Ref value on RefValue must be rejected just like PersistableRowMapper
+    IllegalStateException thrown =
+        assertThrows(
+            IllegalStateException.class,
+            () -> SchemaValidator.assertMappings(mockDataSource, RefValueBlankRefEntity.class));
+    assertTrue(thrown.getMessage().contains("requires a value attribute"));
 
     verify(mockConnection).close();
   }
