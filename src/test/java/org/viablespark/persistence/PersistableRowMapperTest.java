@@ -19,17 +19,18 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.test.util.AssertionErrors.assertTrue;
 
+import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestInstance;
+import org.springframework.jdbc.UncategorizedSQLException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabase;
 import org.springframework.jdbc.datasource.embedded.EmbeddedDatabaseBuilder;
-import org.springframework.jdbc.support.rowset.SqlRowSet;
 import org.viablespark.persistence.dsl.Named;
 import org.viablespark.persistence.dsl.PrimaryKey;
 import org.viablespark.persistence.dsl.Ref;
@@ -40,27 +41,24 @@ class PersistableRowMapperTest {
   private EmbeddedDatabase db;
 
   @Test
-  public void testRowSetMapping() {
+  public void testResultSetListMapping() {
     var f = PersistableRowMapper.of(Contractor.class);
     var jdbc = new JdbcTemplate(db);
-    var rowSet = jdbc.queryForRowSet("select * from contractor order by sc_key asc");
-    List<Contractor> resultSet = new ArrayList<>();
-    var mappedRows = jdbc.queryForRowSet("select * from contractor order by sc_key asc");
-    while (mappedRows.next()) {
-      resultSet.add(f.mapRow(mappedRows, mappedRows.getRow()));
-    }
-    while (rowSet.next()) {
-      Contractor contractor = f.mapRow(rowSet, rowSet.getRow());
-      assertEquals(contractor.getRefs(), resultSet.get(rowSet.getRow() - 1).getRefs());
+    List<Contractor> mapped = jdbc.query("select * from contractor order by sc_key asc", f);
+    List<Contractor> unchecked =
+        jdbc.query("select * from contractor order by sc_key asc", f::mapRowUnchecked);
+
+    assertEquals(mapped.size(), unchecked.size());
+    for (int i = 0; i < mapped.size(); i++) {
+      assertEquals(mapped.get(i).getRefs(), unchecked.get(i).getRefs());
     }
   }
 
   @Test
-  public void testMapRowMappingUsingResultSet() throws Exception {
-
+  public void testMapRowMappingUsingResultSet() {
     var jdbc = new JdbcTemplate(db);
-    PersistableMapper<Contractor> f =
-        (SqlRowSet rs, int rowNum) -> {
+    RowMapper<Contractor> f =
+        (ResultSet rs, int rowNum) -> {
           Contractor c = new Contractor();
           c.setRefs(Key.of("sc_key", rs.getLong("sc_key")));
           c.setName(rs.getString("sc_name"));
@@ -71,11 +69,7 @@ class PersistableRowMapperTest {
     var sql =
         "select sc_key, sc_name as name, contact, phone1, fax, email from contractor c order by sc_key asc";
 
-    List<Contractor> list = new ArrayList<>();
-    var rowSet = jdbc.queryForRowSet(sql);
-    while (rowSet.next()) {
-      list.add(f.mapRow(rowSet, rowSet.getRow()));
-    }
+    List<Contractor> list = jdbc.query(sql, f);
 
     assertEquals(list.get(0).getRefs(), Key.of("sc_key", 1L));
   }
@@ -84,25 +78,40 @@ class PersistableRowMapperTest {
   public void testException() {
     var f = PersistableRowMapper.of(Contractor.class);
 
-    Exception thrown =
+    NullPointerException thrown =
         assertThrows(
-            Exception.class,
-            () -> f.mapRow((SqlRowSet) null, 1),
+            NullPointerException.class,
+            () -> f.mapRow(null, 1),
             "Expected to throw, but it didn't");
 
-    assertTrue("Should throw", thrown != null);
+    assertNotNull(thrown);
   }
 
   @Test
-  public void testPurchaseOrderMappings() throws Exception {
+  public void testMapRowUncheckedWrapsSqlException() throws Exception {
+    var mapper = PersistableRowMapper.of(Contractor.class);
+    String sql = "select sc_name, contact from contractor";
+    try (var conn = db.getConnection();
+        var stmt = conn.prepareStatement(sql)) {
+      var rs = stmt.executeQuery();
+      rs.next();
+      UncategorizedSQLException ex =
+          assertThrows(UncategorizedSQLException.class, () -> mapper.mapRowUnchecked(rs, 0));
+      assertNotNull(ex.getSQLException());
+      org.junit.jupiter.api.Assertions.assertTrue(ex.getMessage().contains("Contractor"));
+    }
+  }
+
+  @Test
+  public void testPurchaseOrderMappings() {
     var mapper = PersistableRowMapper.of(PurchaseOrder.class);
     var jdbc = new JdbcTemplate(db);
-    var rowSet =
-        jdbc.queryForRowSet(
+    List<PurchaseOrder> orders =
+        jdbc.query(
             "select purchase_order.*, supplier.*, 'fake' as fake_col "
-                + "from purchase_order left join supplier on ( supplier.id = purchase_order.supplier_id ) ");
-    while (rowSet.next()) {
-      PurchaseOrder po = mapper.mapRow(rowSet, rowSet.getRow());
+                + "from purchase_order left join supplier on ( supplier.id = purchase_order.supplier_id ) ",
+            mapper);
+    for (PurchaseOrder po : orders) {
       assertNotNull(po);
       assertEquals(po.getSupplierRef().getRef().getValue(), 1L);
       assertEquals(po.getSupplierRef().getValue(), "Test Supplier");
@@ -110,15 +119,15 @@ class PersistableRowMapperTest {
   }
 
   @Test
-  public void testNoteMappings() throws Exception {
+  public void testNoteMappings() {
     var mapper = PersistableRowMapper.of(PurchaseOrder.class);
     var jdbc = new JdbcTemplate(db);
-    var rowSet =
-        jdbc.queryForRowSet(
+    List<PurchaseOrder> orders =
+        jdbc.query(
             "select purchase_order.*, supplier.*, 'fake' as fake_col "
-                + "from purchase_order left join supplier on ( supplier.id = purchase_order.supplier_id ) ");
-    while (rowSet.next()) {
-      PurchaseOrder po = mapper.mapRow(rowSet, rowSet.getRow());
+                + "from purchase_order left join supplier on ( supplier.id = purchase_order.supplier_id ) ",
+            mapper);
+    for (PurchaseOrder po : orders) {
       assertNotNull(po);
     }
   }
@@ -154,16 +163,14 @@ class PersistableRowMapperTest {
   }
 
   @Test
-  public void testNullValueHandling() throws Exception {
+  public void testNullValueHandling() {
     var mapper = PersistableRowMapper.of(Contractor.class);
     var jdbc = new JdbcTemplate(db);
-    var rowSet =
-        jdbc.queryForRowSet("select sc_key, sc_name, null as contact from contractor limit 1");
-    if (rowSet.next()) {
-      Contractor c = mapper.mapRow(rowSet, rowSet.getRow());
-      assertNotNull(c);
-      assertNull(c.getContact());
-    }
+    Contractor c =
+        jdbc.queryForObject(
+            "select sc_key, sc_name, null as contact from contractor limit 1", mapper);
+    assertNotNull(c);
+    assertNull(c.getContact());
   }
 
   @Test
@@ -176,7 +183,7 @@ class PersistableRowMapperTest {
             "SELECT 1 AS entity_id, CAST(NULL AS BIGINT) AS related_id, "
                 + "CAST(NULL AS BIGINT) AS lookup_id, CAST(NULL AS VARCHAR(20)) AS lookup_label "
                 + "FROM (VALUES(0))",
-            mapper::mapRow);
+            mapper);
 
     assertNotNull(entity);
     assertNull(entity.getRelated());
@@ -184,15 +191,11 @@ class PersistableRowMapperTest {
   }
 
   @Test
-  public void testTypeConversionLongToInt() throws Exception {
+  public void testTypeConversionLongToInt() {
     var mapper = PersistableRowMapper.of(Contractor.class);
     var jdbc = new JdbcTemplate(db);
-    // Test integer type conversion from Long
-    var rowSet = jdbc.queryForRowSet("select * from contractor limit 1");
-    if (rowSet.next()) {
-      Contractor c = mapper.mapRow(rowSet, rowSet.getRow());
-      assertNotNull(c);
-    }
+    Contractor c = jdbc.queryForObject("select * from contractor limit 1", mapper);
+    assertNotNull(c);
   }
 
   @Test
@@ -213,16 +216,12 @@ class PersistableRowMapperTest {
   }
 
   @Test
-  public void testSqlRowSetProxyMetaData() throws Exception {
+  public void testResultSetMetaData() {
     var mapper = PersistableRowMapper.of(Contractor.class);
     var jdbc = new JdbcTemplate(db);
-    var rowSet = jdbc.queryForRowSet("select sc_key, sc_name from contractor limit 1");
-    if (rowSet.next()) {
-      // This tests the proxy creation and metadata handling
-      Contractor c = mapper.mapRow(rowSet, rowSet.getRow());
-      assertNotNull(c);
-      assertNotNull(c.getRefs());
-    }
+    Contractor c = jdbc.queryForObject("select sc_key, sc_name from contractor limit 1", mapper);
+    assertNotNull(c);
+    assertNotNull(c.getRefs());
   }
 
   @Test
@@ -301,43 +300,30 @@ class PersistableRowMapperTest {
   }
 
   @Test
-  public void testSqlRowSetProxyGetObject() throws Exception {
+  public void testLocalDateColumnDirectMapping() {
     var mapper = PersistableRowMapper.of(Proposal.class);
     var jdbc = new JdbcTemplate(db);
-    // Test that uses LocalDate conversion via proxy
-    var rowSet = jdbc.queryForRowSet("select * from est_proposal where pr_key = 1");
-    if (rowSet.next()) {
-      Proposal proposal = mapper.mapRow(rowSet, rowSet.getRow());
-      assertNotNull(proposal);
-      assertNotNull(proposal.getSubmitDeadline());
-    }
+    Proposal proposal = jdbc.queryForObject("select * from est_proposal where pr_key = 1", mapper);
+    assertNotNull(proposal);
+    assertNotNull(proposal.getSubmitDeadline());
   }
 
   @Test
-  public void testProxyInvocationHandlerException() throws Exception {
+  public void testSingleRowMappingWithJdbcTemplate() {
     var mapper = PersistableRowMapper.of(Contractor.class);
     var jdbc = new JdbcTemplate(db);
 
-    // This tests the exception handling in SqlRowSetWrapper.invoke()
-    var rowSet = jdbc.queryForRowSet("select * from contractor where sc_key = 1");
-    if (rowSet.next()) {
-      Contractor c = mapper.mapRow(rowSet, rowSet.getRow());
-      assertNotNull(c);
-      assertEquals("Mr Contractor", c.getName());
-    }
+    Contractor c = jdbc.queryForObject("select * from contractor where sc_key = 1", mapper);
+    assertNotNull(c);
+    assertEquals("Mr Contractor", c.getName());
   }
 
   @Test
-  public void testMultipleRowsMappingWithData() throws Exception {
+  public void testMultipleRowsMappingWithData() {
     var mapper = PersistableRowMapper.of(Contractor.class);
     var jdbc = new JdbcTemplate(db);
 
-    // Test data has 2 contractors
-    List<Contractor> contractors = new ArrayList<>();
-    var rowSet = jdbc.queryForRowSet("select * from contractor order by sc_key");
-    while (rowSet.next()) {
-      contractors.add(mapper.mapRow(rowSet, rowSet.getRow()));
-    }
+    List<Contractor> contractors = jdbc.query("select * from contractor order by sc_key", mapper);
     assertEquals(2, contractors.size());
     assertEquals("Mr Contractor", contractors.get(0).getName());
     assertEquals("ABC Contractor Inc", contractors.get(1).getName());

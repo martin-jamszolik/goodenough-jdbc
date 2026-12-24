@@ -13,30 +13,37 @@
 
 package org.viablespark.persistence;
 
+import java.sql.ResultSet;
+import java.sql.SQLException;
 import java.util.LinkedHashMap;
 import java.util.Map;
-import org.springframework.jdbc.support.rowset.SqlRowSet;
+import org.springframework.jdbc.core.RowMapper;
 
-public class ProposalMapper implements PersistableMapper<Proposal> {
+public class ProposalMapper implements RowMapper<Proposal> {
 
   private final Map<Key, Contractor> store = new LinkedHashMap<>();
 
   @Override
-  public Proposal mapRow(SqlRowSet rs, int rowNum) {
+  public Proposal mapRow(ResultSet rs, int rowNum) throws SQLException {
     var pr = new Proposal();
     pr.setRefs(Key.of("pr_key", rs.getLong("pr_key")));
     pr.setDistance(rs.getInt("dist"));
     pr.setPropName(rs.getString("proposal_name"));
     if (rs.getObject("sc_key") != null) {
+      long scKey = rs.getLong("sc_key");
+      String contact = rs.getString("contact");
+      String fax = rs.getString("fax");
+      String email = rs.getString("email");
+      String phone1 = rs.getString("phone1");
       var contractor =
           store.computeIfAbsent(
-              Key.of("sc_key", rs.getLong("sc_key")),
+              Key.of("sc_key", scKey),
               sc -> {
-                var ct = new Contractor("sc_key", rs.getLong("sc_key"));
-                ct.setContact(rs.getString("contact"));
-                ct.setFax(rs.getString("fax"));
-                ct.setEmail(rs.getString("email"));
-                ct.setPhone1(rs.getString("phone1"));
+                var ct = new Contractor("sc_key", scKey);
+                ct.setContact(contact);
+                ct.setFax(fax);
+                ct.setEmail(email);
+                ct.setPhone1(phone1);
                 return ct;
               });
       pr.setContractor(contractor);

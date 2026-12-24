@@ -32,7 +32,6 @@ import org.springframework.jdbc.core.ResultSetExtractor;
 import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.support.GeneratedKeyHolder;
 import org.springframework.jdbc.support.KeyHolder;
-import org.springframework.jdbc.support.rowset.ResultSetWrappingSqlRowSet;
 import org.viablespark.persistence.dsl.SqlClause;
 import org.viablespark.persistence.dsl.SqlQuery;
 import org.viablespark.persistence.dsl.WithSql;
@@ -203,7 +202,7 @@ public abstract class BaseRepository<E extends Persistable> {
     }
   }
 
-  public List<E> query(SqlQuery query, PersistableMapper<E> mapper) {
+  public List<E> query(SqlQuery query, RowMapper<E> mapper) {
     requireStatement(query, "query");
     SqlQueryValidator.assertPlaceholderCount(query);
     if (log.isDebugEnabled()) {
@@ -238,7 +237,7 @@ public abstract class BaseRepository<E extends Persistable> {
     return count != null ? count : 0L;
   }
 
-  public <T> List<T> queryRows(SqlQuery query, PersistableMapper<T> mapper) {
+  public <T> List<T> queryRows(SqlQuery query, RowMapper<T> mapper) {
     requireStatement(query, "queryRows");
     SqlQueryValidator.assertPlaceholderCount(query);
     return queryRows(query.sql(), query.values(), mapper);
@@ -250,7 +249,7 @@ public abstract class BaseRepository<E extends Persistable> {
     return queryRows(query.sql(), query.values(), DataClassRowMapper.newInstance(projectionType));
   }
 
-  public <T> Optional<T> queryRow(SqlQuery query, PersistableMapper<T> mapper) {
+  public <T> Optional<T> queryRow(SqlQuery query, RowMapper<T> mapper) {
     requireStatement(query, "queryRow");
     SqlQueryValidator.assertPlaceholderCount(query);
     return singleResult(queryAtMostTwo(query.sql(), mapper, query.values()), query.sql());
@@ -372,10 +371,6 @@ public abstract class BaseRepository<E extends Persistable> {
     }
   }
 
-  private <T> List<T> queryAtMostTwo(String sql, PersistableMapper<T> mapper, Object... args) {
-    return queryAtMostTwo(sql, toRowMapper(mapper), args);
-  }
-
   private <T> List<T> mapAtMostTwo(ResultSet rs, RowMapper<T> mapper) throws SQLException {
     List<T> results = new ArrayList<>(2);
     int rowNum = 0;
@@ -387,23 +382,6 @@ public abstract class BaseRepository<E extends Persistable> {
 
   private <T> List<T> queryRows(String sql, Object[] values, RowMapper<T> mapper) {
     return jdbc.query(sql, mapper, values);
-  }
-
-  private <T> List<T> queryRows(String sql, Object[] values, PersistableMapper<T> mapper) {
-    return queryRows(sql, values, toRowMapper(mapper));
-  }
-
-  private <T> RowMapper<T> toRowMapper(PersistableMapper<T> mapper) {
-    if (mapper instanceof PersistableRowMapper<?> persistableMapper) {
-      return (rs, rowNum) -> mapPersistableRow(persistableMapper, rs, rowNum);
-    }
-    return (rs, rowNum) -> mapper.mapRow(new ResultSetWrappingSqlRowSet(rs), rowNum);
-  }
-
-  @SuppressWarnings("unchecked")
-  private <T> T mapPersistableRow(PersistableRowMapper<?> mapper, ResultSet resultSet, int rowNum)
-      throws SQLException {
-    return (T) mapper.mapRow(resultSet, rowNum);
   }
 
   private void requireFragment(SqlQuery query, String method) {

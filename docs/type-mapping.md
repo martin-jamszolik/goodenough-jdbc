@@ -37,7 +37,7 @@ relying on unspecified driver behavior — and the classic failure is storing
 ordinals, reordering the enum six months later, and silently corrupting every
 row. Model enum-like columns as `String` (or `int`, if the schema demands it),
 convert to your enum at the edges of your code, and sleep well. If you need
-something fancier, that's what a custom `PersistableMapper` is for — your code,
+something fancier, that's what a custom Spring `RowMapper<T>` is for — your code,
 your rules.
 
 ## Keys have opinions too

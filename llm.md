@@ -1,7 +1,74 @@
-# goodenough-jdbc - LLM Agent Instructions
+# goodenough-jdbc (4.x) — LLM Agent Instructions
 
 ## Overview
-Lightweight schema-first JDBC library built on `spring-jdbc`. Maps entities via annotations; provides repository CRUD, a positional query DSL, projection reads, explicit relation loaders, and schema validation helpers.
+Lightweight schema-first JDBC library built **on top of** `spring-jdbc` (Java 17+, Spring Framework 6+).
+It maps annotated entities to existing tables and provides repository CRUD, partial writes (`@Write`,
+`updateFields`), a positional query DSL (`SqlQuery` including `whereIn`), DTO/record projections,
+Spring `RowMapper<T>` integration over real `ResultSet`s, explicit relation loaders, and
+`SchemaValidator`.
+
+## Mandatory Decision Rule (read before writing any SQL)
+
+`goodenough-jdbc` wraps `spring-jdbc`. Do **not** treat `JdbcTemplate` as the default API just
+because `protected final JdbcTemplate jdbc` is in scope. Follow this routing table for all new code:
+
+| Task | Use (`goodenough-jdbc`) | Do NOT use |
+| --- | --- | --- |
+| Single-table INSERT / UPDATE / DELETE | `save()`, `updateFields()`, `delete()` | `jdbc.update(...)` |
+| Batch single-table writes | `insertAll()`, `updateAll()`, `deleteAll()` | `jdbc.batchUpdate(...)` |
+| Single-table read by PK | `repository.get(Key.of(...), Entity.class)` | `jdbc.queryForObject(...)` |
+| Single-table filtered read / count | `queryEntity(SqlQuery.fragment(...), ...)`, `queryOne(...)`, `count(...)` | `jdbc.query(...)` |
+| Dynamic `IN (...)` filter | `new SqlQuery().whereIn("col", ids)` / `andWhereIn` / `orWhereIn` | Hand-built `"?,?,?"` strings |
+| DTO / record / Kotlin `data class` read (including JOINs) | `queryProjection(SqlQuery.statement(...), Dto.class)` / `queryProjectionOne(...)` | `jdbc.query(sql, (rs, i) -> new Dto(...))` |
+| Custom multi-table `ResultSet` mapping | `query(SqlQuery.statement(...), rowMapper)` / `queryRows(...)` / `queryRow(...)` | `jdbc.query(sql, rowMapper)` |
+| Mapping an entity inside `computeIfAbsent` / Java `Function` | `PersistableRowMapper.of(E.class).mapRowUnchecked(rs, rowNum)` | `SqlRowSet` or `try/catch` boilerplate |
+| Loading child collections for parent rows | `RelationLoader.attachOneToMany(...)` | N+1 loops or manual grouping |
+| Verifying entity mappings against schema | `SchemaValidator.assertMappings(dataSource, ...)` | Manual column-name assertions |
+
+### Allowed direct `JdbcTemplate` (`jdbc`) escape hatches
+Drop down to `jdbc` directly **only** when a query genuinely needs something `BaseRepository`
+cannot express:
+1. Optimistic locking / conditional writes (`UPDATE ... WHERE pk = ? AND revision = ?` where an
+   affected-row count of `0` must be handled instead of throwing `IllegalStateException`).
+2. Locking reads (`SELECT ... FOR UPDATE`), DDL, or driver-specific calls.
+3. Read-only cross-table repositories with no primary entity (until a non-entity query helper is used).
+
+When you use an escape hatch, leave a one-line comment explaining why. Do **not** copy raw
+`jdbc.query(...)` from older neighboring methods when writing new standard reads or writes.
+
+### Do Not vs Do Instead
+
+```java
+// DO NOT: bypass BaseRepository with raw JdbcTemplate & manual KeyHolder/DataClassRowMapper
+jdbc.update("UPDATE orders SET status = ? WHERE id = ?", status, id);
+List<OrderSummary> rows = jdbc.query(
+    "SELECT id, total FROM orders WHERE customer_id = ?",
+    DataClassRowMapper.newInstance(OrderSummary.class),
+    customerId);
+
+// DO INSTEAD: use goodenough-jdbc directly
+Order order = new Order();
+order.setRefs(Key.of("id", id));
+order.setStatus(status);
+orderRepository.updateFields(order, "status");
+
+List<OrderSummary> rows = orderRepository.queryProjection(
+    SqlQuery.statement(
+        "SELECT id, total FROM orders WHERE customer_id = ?",
+        customerId),
+    OrderSummary.class);
+```
+
+### Common 3.x → 4.0 confusions
+- `PersistableMapper<T>` and `SqlRowSet` wrapping were **removed in 4.0**. Use Spring's standard
+  `org.springframework.jdbc.core.RowMapper<T>` directly over `java.sql.ResultSet` (including
+  `rs.getObject("col", LocalDate.class)`, `LocalDateTime.class`, `UUID.class`, etc.).
+- `SqlQuery.raw(...)` is **legacy** — never emit it in new code. Use `SqlQuery.fragment(...)` for
+  entity methods and `SqlQuery.statement(...)` for projections/custom `RowMapper` methods.
+- Do **not** instantiate `DataClassRowMapper` or `GeneratedKeyHolder` manually — `queryProjection`
+  and `save()` already manage them.
+
+---
 
 ## Core Concepts
 
@@ -12,44 +79,46 @@ Entities implement `Persistable` (or extend `Model`). Use annotations for mappin
 @Named("table_name")     // Optional: custom table name (defaults to snake_case of class)
 @PrimaryKey("pk_column") // Required: primary key column name
 public class MyEntity extends Model {
-    
+
     @Named("db_column")  // Map field to non-standard column name
     private String fieldName;
-    
+
     @Ref                 // Foreign key: auto-maps by convention (entity's PK)
     private OtherEntity other;
-    
-    @Ref(value = "fk_column", label = "display_column") // FK with label lookup
+
+    @Ref(value = "fk_column", label = "display_column") // FK with optional label on JOIN reads
     private RefValue lookupRef;
-    
-    @Skip                // Exclude from persistence
+
+    @Skip                // Exclude from SELECT, INSERT, and UPDATE
     private String transientField;
-    
+
     // Getters/setters required - annotations work on methods too
 }
 ```
 
 **Key Rules:**
-- `@Named` on class = table name; on field/getter = column name
-- Default column mapping: `camelCase` → `snake_case`
-- `@Ref` on `Persistable` type = foreign key reference (stores only the key)
-- `@Ref` on `RefValue` = foreign key value with optional display metadata; no automatic label lookup
-- Repeat `@PrimaryKey` on the entity for every composite-key column, in database key order
-- Mapped getters/fields are inherited; the nearest annotated class supplies table and key metadata
-- Saving a null `@Ref` writes SQL `NULL` rather than leaving the previous foreign key unchanged
+- `@Named` on class = table name; on field/getter = column name.
+- Default column mapping: `camelCase` → `snake_case`.
+- In Kotlin entities, prefer explicit `@field:` targets (`@field:Named`, `@field:PrimaryKey`,
+  `@field:Write`, `@field:Ref`) so reflection always sees annotations consistently.
+- `@Ref` on `Persistable` type = foreign key reference (stores only the key).
+- `@Ref` on `RefValue` = foreign key value with optional display metadata; no automatic label lookup.
+- Repeat `@PrimaryKey` on the entity for every composite-key column, in database key order.
+- Mapped getters/fields are inherited; the nearest annotated class supplies table and key metadata.
+- Saving a null `@Ref` writes SQL `NULL` rather than leaving the previous foreign key unchanged.
 - `@Write(insertable = true, updatable = true)` controls generated writes only; fields/getters
-  remain readable and schema-validated. Use false flags for database-managed or insert-only values.
-- Collection-valued getters are ignored by generated select/insert/update SQL by convention
-- `Model` provides `Key getRefs()/setRefs()` and numeric `Long getId()/setId()` conveniences
-- Use `getIdentifier()`, `Key.value(...)`, or typed variants for UUID and String identifiers
-- Getters/setters are required for mapped properties and relation fields
+  remain readable and schema-validated. Use `false` for database-managed or insert-only columns.
+- Collection-valued getters are ignored by generated select/insert/update SQL by convention.
+- `Model` provides `Key getRefs()/setRefs()` and numeric `Long getId()/setId()` conveniences.
+- Use `getIdentifier()`, `Key.value(...)`, or typed variants for UUID and String identifiers.
+- Getters/setters are required for mapped properties and relation fields.
 
 ### Alternative: Implement Persistable Directly
 ```java
 @PrimaryKey("my_key")
 public class MyEntity implements Persistable {
     private Key key = Key.None;
-    
+
     @Override public Key getRefs() { return key; }
     @Override public void setRefs(Key refs) { this.key = refs; }
     // fields and getters/setters...
@@ -68,7 +137,7 @@ public class MyRepository extends BaseRepository<MyEntity> {
 
 ### CRUD Operations
 ```java
-// CREATE - returns generated key
+// CREATE - returns generated (or assigned) key
 MyEntity entity = new MyEntity();
 entity.setName("Test");
 entity.setOther(new OtherEntity("other_key", 1L)); // FK reference
@@ -81,7 +150,7 @@ Optional<MyEntity> found = repository.get(Key.of("pk_column", 1L), MyEntity.clas
 found.get().setName("Updated");
 repository.save(found.get()); // updates because isNew() == false
 
-// Selected UPDATE: complete refs required; Java property names, not column names.
+// Selected UPDATE: complete refs required; Java/Kotlin property names, not column names.
 repository.updateFields(found.get(), "name", "other");
 // Selected null writes NULL; unselected values are untouched and need not be loaded.
 
@@ -91,28 +160,22 @@ repository.delete(entity); // uses entity.getRefs()
 
 ### Query Operations
 ```java
-// Simple query with conditions
+// Simple entity query with fragment
 List<MyEntity> results = repository.queryEntity(
     new SqlQuery().where("status = ?", "active"),
     MyEntity.class
 );
 
-// Complex conditions
+// Complex conditions + pagination
 List<MyEntity> results = repository.queryEntity(
     new SqlQuery()
         .where("status = ?", "active")
-        .andWhere("amount > ?", 1000)
+        .andWhereIn("region", List.of("east", "west"))
         .orWhere("priority = ?", "high")
         .orderBy("created_date", SqlQuery.Direction.DESC)
-        .limit(10),
+        .paginate(20, 40), // limit 20, offset 40
     MyEntity.class
 );
-
-// Pagination
-new SqlQuery().where("id > ?", 0).limit(20).offset(40); // page 3
-
-// Entity queries accept fragments only; entities should declare @PrimaryKey.
-new SqlQuery().where("fk_id = ?", 1);
 
 // Single-result entity read
 Optional<MyEntity> one = repository.queryOne(
@@ -120,7 +183,7 @@ Optional<MyEntity> one = repository.queryOne(
     MyEntity.class
 );
 
-// Ad-hoc scalar / DTO reads
+// Ad-hoc scalar / DTO reads (complete SQL statements only)
 Optional<String> status = repository.queryRow(
     new SqlQuery()
         .selectColumns("status")
@@ -141,7 +204,6 @@ List<MySummary> summaries = repository.queryProjection(
 ## SqlQuery DSL Reference
 
 ```java
-// Building queries
 new SqlQuery()
     .select("SELECT col1, col2")        // or .selectColumns("col1", "col2")
     .selectDistinct("category")          // SELECT DISTINCT
@@ -150,60 +212,66 @@ new SqlQuery()
     .where("col = ?", value)             // WHERE col = ?
     .andWhere("other > ?", val2)         // AND other > ?
     .orWhere("flag = ?", true)           // OR flag = ?
-    .condition("status IN (?, ?)", a, b) // Direct condition
+    .whereIn("id", ids)                  // WHERE id IN (?, ...); empty -> 1 = 0
+    .andWhereIn("status", statuses)      // AND status IN (?, ...); empty -> 1 = 0
+    .orWhereIn("code", codes)            // OR code IN (?, ...); empty -> 1 = 0
+    .condition("amount BETWEEN ? AND ?", low, high)
     .orderBy("col", Direction.DESC)      // ORDER BY col desc
     .orderBy("col2", Direction.ASC)      // Multiple: ORDER BY col desc, col2 asc
-    .orderBy("CASE WHEN x=1 THEN 0 END") // Raw expression
+    .orderBy("CASE WHEN x=1 THEN 0 END") // Raw expression (allowlist dynamic inputs!)
     .limit(10)
     .offset(20)
-    .paginate(pageSize, offset);         // Convenience for limit+offset
+    .paginate(pageSize, offset);         // Convenience for limit + offset
 
-// Complete SQL statement (use for projections or custom rows)
+// Explicit raw factories (preferred over legacy SqlQuery.raw)
+SqlQuery.fragment("WHERE status = ?", "active");
 SqlQuery.statement("SELECT * FROM t1 INNER JOIN t2 ON ... WHERE x > ?", value);
 ```
 
+`SqlQuery` instances are mutable — do not reuse one instance across multiple repository calls.
+Entity operations (`queryEntity`, `queryOne`, `count`) accept **fragments** only.
+Custom-row and projection operations (`query`, `queryRows`, `queryRow`, `queryProjection`,
+`queryProjectionOne`) accept **complete statements** only.
+
 ## Projection Reads
 
-Projection helpers use Spring's `DataClassRowMapper`, so aliases must match constructor parameter names or bean property names.
+Projection helpers use Spring's `DataClassRowMapper`, so aliases must match constructor parameter
+names or bean property names.
 
 ```java
 record MySummary(Long id, String name) {}
 
 Optional<MySummary> summary = repository.queryProjectionOne(
     SqlQuery.statement(
-        "SELECT id as id, display_name as name FROM my_entity WHERE id = ?",
+        "SELECT id AS id, display_name AS name FROM my_entity WHERE id = ?",
         1L
     ),
     MySummary.class
 );
 ```
 
-For custom conversions, use `queryRow(...)` / `queryRows(...)` with a `PersistableMapper`.
+For custom conversions, use `queryRow(...)` / `queryRows(...)` with a Spring `RowMapper<T>`.
 
-Entity operations (`queryEntity`, `queryOne`, and `count`) accept only SQL fragments such as
-`WHERE ...`. Custom-row and projection operations accept only complete SQL statements. Use
-`SqlQuery.fragment(...)` for a raw fragment and `SqlQuery.statement(...)` for a raw statement.
-Legacy `raw(...)` queries are accepted in either context; prefer the explicit factories in new code.
-
-## Custom Mappers (for JOINs)
+## Custom Mappers (Spring `RowMapper<T>` for JOINs)
 
 ### Simple JOIN Mapper
 ```java
-public class ProposalMapper implements PersistableMapper<Proposal> {
+public class ProposalMapper implements RowMapper<Proposal> {
     private final Map<Key, Contractor> contractors = new LinkedHashMap<>();
 
     @Override
-    public Proposal mapRow(SqlRowSet rs, int rowNum) {
+    public Proposal mapRow(ResultSet rs, int rowNum) throws SQLException {
         var p = new Proposal();
         p.setRefs(Key.of("pr_key", rs.getLong("pr_key")));
         p.setDistance(rs.getInt("dist"));
-        // Map related entity with deduplication
         if (rs.getObject("sc_key") != null) {
+            long scKey = rs.getLong("sc_key");
+            String name = rs.getString("sc_name");
             var contractor = contractors.computeIfAbsent(
-                Key.of("sc_key", rs.getLong("sc_key")),
+                Key.of("sc_key", scKey),
                 k -> {
-                    var c = new Contractor("sc_key", rs.getLong("sc_key"));
-                    c.setName(rs.getString("sc_name"));
+                    var c = new Contractor("sc_key", scKey);
+                    c.setName(name);
                     return c;
                 });
             p.setContractor(contractor);
@@ -212,46 +280,55 @@ public class ProposalMapper implements PersistableMapper<Proposal> {
     }
 }
 
-// Usage
 var mapper = new ProposalMapper();
 List<Proposal> results = repository.query(
-    SqlQuery.raw("SELECT * FROM proposal p INNER JOIN contractor c ON (c.sc_key = p.sc_key)"),
+    SqlQuery.statement("SELECT * FROM proposal p INNER JOIN contractor c ON (c.sc_key = p.sc_key)"),
     mapper
 );
 ```
 
-### Many-to-Many Mapper
+### Many-to-Many Mapper (using `mapRowUnchecked` inside `computeIfAbsent`)
 ```java
-public class ProposalTaskMapper implements PersistableMapper<ProposalTask> {
+public class ProposalTaskMapper implements RowMapper<ProposalTask> {
     private final Map<Key, Proposal> proposals = new LinkedHashMap<>();
     private final Map<Key, Task> tasks = new LinkedHashMap<>();
 
     @Override
-    public ProposalTask mapRow(SqlRowSet rs, int rowNum) {
+    public ProposalTask mapRow(ResultSet rs, int rowNum) throws SQLException {
         var pt = PersistableRowMapper.of(ProposalTask.class).mapRow(rs, rowNum);
         if (rs.getObject("pr_key") != null) {
             var prop = proposals.computeIfAbsent(
                 Key.of("pr_key", rs.getLong("pr_key")),
-                k -> PersistableRowMapper.of(Proposal.class).mapRow(rs, rowNum));
+                k -> PersistableRowMapper.of(Proposal.class).mapRowUnchecked(rs, rowNum));
             pt.setProposal(prop);
-            prop.addTask(pt); // Bidirectional
+            prop.addTask(pt);
         }
-        // Similar for tasks...
+        if (rs.getObject("t_key") != null) {
+            var task = tasks.computeIfAbsent(
+                Key.of("t_key", rs.getLong("t_key")),
+                k -> PersistableRowMapper.of(Task.class).mapRowUnchecked(rs, rowNum));
+            pt.setTask(task);
+        }
         return pt;
     }
-    
+
     public List<Proposal> getProposals() { return new ArrayList<>(proposals.values()); }
 }
 ```
 
-### Lambda Mapper
+`mapRowUnchecked(ResultSet, int)` wraps `SQLException` in Spring's `UncategorizedSQLException`,
+keeping errors inside Spring's `DataAccessException` hierarchy while compiling inside standard Java
+`Function` lambdas.
+
+### Lambda Mapper (with real `ResultSet`)
 ```java
 List<Proposal> results = repository.query(
-    SqlQuery.raw("SELECT * FROM est_proposal"),
+    SqlQuery.statement("SELECT * FROM est_proposal"),
     (rs, row) -> {
         var e = new Proposal();
         e.setPr_key(rs.getLong("pr_key"));
         e.setDistance(rs.getInt("dist"));
+        e.setSubmitDeadline(rs.getObject("submit_deadline", LocalDate.class));
         return e;
     }
 );
@@ -259,13 +336,14 @@ List<Proposal> results = repository.query(
 
 ## Explicit Relation Loading
 
-Collections are not auto-loaded. Compose relationships explicitly after the base query.
+Collections are not auto-loaded. Compose relationships explicitly after the base query using
+`whereIn` (empty ID lists safely render `1 = 0`):
 
 ```java
 RelationLoader.attachOneToMany(
     orders,
     ids -> lineItemRepository.queryEntity(
-        SqlQuery.fragment("WHERE order_id IN (?, ?)", ids.get(0), ids.get(1)),
+        new SqlQuery().whereIn("order_id", ids),
         LineItem.class
     ),
     Order::getId,
@@ -274,21 +352,21 @@ RelationLoader.attachOneToMany(
 );
 ```
 
-Build `IN` placeholder lists and their values explicitly for variable-size batches.
 Chunk large ID lists according to the target database's parameter limit.
-
 Prefer this explicit pattern over hidden lazy loading.
 
 ## Operational Boundaries
 
-- Spring JDBC is a published API dependency because its types are exposed by repository contracts.
+- Spring JDBC is a published API dependency because its types (`JdbcTemplate`, `RowMapper`,
+  `DataAccessException`) are exposed by repository contracts.
 - `insertAll`, `updateAll`, and `deleteAll` use JDBC batching.
 - `saveAll` executes one save per entity to preserve generated-key behavior.
 - Repository and relation helpers do not start transactions. Callers control transaction boundaries.
 
 ## Schema Validation
 
-Use `SchemaValidator` in tests or startup validation to catch drift between entity mappings and the real schema:
+Use `SchemaValidator` in tests or startup validation to catch drift between entity mappings and the
+real schema:
 
 ```java
 SchemaValidator.assertMappings(
@@ -308,15 +386,15 @@ It checks:
 
 ## Key Class
 ```java
-Key.of("column_name", 123L)           // Single key
+Key.of("column_name", 123L)              // Single key
 Key.of("external_id", UUID.randomUUID()) // UUID key
-Key.of("code", "customer-one")       // String key
-Key.of("col1", 1L).add("col2", 2L)    // Composite key
-key.primaryKey()                       // Get Pair<String,Long>
-key.primary()                          // Type-neutral Pair<String,Object>
-key.value("external_id", UUID.class)  // Typed value access
-key.count()                            // Number of key parts
-Key.None                               // Immutable empty-key sentinel
+Key.of("code", "customer-one")           // String key
+Key.of("col1", 1L).add("col2", 2L)       // Composite key
+key.primaryKey()                         // Get Pair<String,Long>
+key.primary()                            // Type-neutral Pair<String,Object>
+key.value("external_id", UUID.class)     // Typed value access
+key.count()                              // Number of key parts
+Key.None                                 // Immutable empty-key sentinel
 ```
 
 ## Common Patterns
@@ -326,15 +404,14 @@ Key.None                               // Immutable empty-key sentinel
 // Schema: proposal.sc_key → contractor.sc_key
 @PrimaryKey("pr_key")
 public class Proposal extends Model {
-    @Ref private Contractor contractor;  // Stores only the FK value
+    @Ref private Contractor contractor; // Stores only the FK value
 }
 
-// Setting FK on create:
 proposal.setContractor(new Contractor("sc_key", 1L));
 repository.save(proposal); // INSERT includes sc_key=1
 ```
 
-### Foreign Key with Label (RefValue)
+### Foreign Key with Label (`RefValue`)
 ```java
 // Sole mapping of supplier_id; no separate scalar supplierId is needed.
 @Ref(value = "supplier_id", label = "sup_name")
@@ -342,43 +419,29 @@ private RefValue supplierRef;
 ```
 
 `RefValue` is a first-class FK value, not a loaded related entity:
-- `@Ref.value` is the sole persistence column. Insert/update bind
-  `referenceValue()` (the FK), never `getValue()` (the display label). The column
-  name carried inside the reference does not override the annotation.
-- Generated base-table reads select the FK only. A non-null FK produces a usable
-  `RefValue` even without the label column; `getValue()` is then null.
-  An explicit joined query mapped with `PersistableRowMapper` can supply the
-  configured label column/alias. A SQL NULL FK maps to a null property.
-- Both annotation attributes (`value` and `label`) must be nonblank for row
-  mapping, even though the label column may be absent from the result set.
-  Optional metadata does not mean an optional annotation name. `SchemaValidator`
-  rejects exactly one blank attribute, but currently accepts both blank; it
-  does not fully enforce this row-mapping requirement.
-- A null reference (or a reference with no FK value) writes SQL NULL when that
-  property is included in the write; the database still enforces nullability.
-- Labels never trigger joins, cascades, or writes to the referenced table.
-  Saving an unchanged entity still issues an UPDATE, not a dirty-checked no-op;
-  a missing or changed label does not change the persisted FK.
+- `@Ref.value` is the sole persistence column. Insert/update bind `referenceValue()` (the FK),
+  never `getValue()` (the display label). The column name carried inside the reference does not
+  override the annotation.
+- Generated base-table reads select the FK only. A non-null FK produces a usable `RefValue` even
+  without the label column; `getValue()` is then null. An explicit joined query mapped with
+  `PersistableRowMapper` can supply the configured label column/alias. A SQL NULL FK maps to a null
+  property.
+- Both annotation attributes (`value` and `label`) must be nonblank for row mapping, even though
+  the label column may be absent from the result set. `SchemaValidator` rejects exactly one blank
+  attribute, but currently accepts both blank; it does not fully enforce this row-mapping
+  requirement.
+- A null reference (or a reference with no FK value) writes SQL NULL when that property is included
+  in the write; the database still enforces nullability.
+- Labels never trigger joins, cascades, or writes to the referenced table. Saving an unchanged
+  entity still issues an UPDATE, not a dirty-checked no-op; a missing or changed label does not
+  change the persisted FK.
 
-For example, this Kotlin property can replace both a scalar `certId` and a
-skipped certificate display property:
+Do not also map a writable scalar property to the same FK column. `SchemaValidator` does not
+currently reject duplicate-column mappings; keep one authoritative mapped property.
 
-```kotlin
-@field:Ref(value = "cert_id", label = "certificate_name")
-var certificate: RefValue? = null
-```
-
-Do not also map a writable scalar property to `cert_id`. Current SQL generation
-does **not** provide a dedicated duplicate-column mapping diagnostic, and
-`SchemaValidator` does not reject such duplication; do not assume that proposed
-safeguard already exists. Prefer one authoritative mapped property. When
-refactoring an application, update callers and verify its serialization/API
-contracts rather than retaining duplicate writable state.
-
-Verification anchors: `ReferenceCrudTest` covers reference-only insert, base and
-joined reads, and clearing nullable FKs; `PersistableRowMapperTest` and
-`PersistableRowMapperLabelTest` cover label mapping. When changing this contract,
-also test non-null FK updates and unchanged saves explicitly.
+Verification anchors: `ReferenceCrudTest` covers reference-only insert, base and joined reads, and
+clearing nullable FKs; `PersistableRowMapperTest` and `PersistableRowMapperLabelTest` cover label
+mapping.
 
 ### Composite Primary Key (Junction Table)
 ```java
@@ -394,7 +457,7 @@ public class ProposalTask extends Model {
 
 ### New vs Existing Entity
 ```java
-entity.isNew()  // true if getRefs() is null or empty
+entity.isNew() // true if getRefs() is null or empty
 // save() calls INSERT if isNew(), UPDATE otherwise
 ```
 
@@ -404,8 +467,8 @@ Insert-excluded key properties never supply assigned or fallback insertion ident
 `updateFields` always updates and rejects empty/invalid/duplicate selections, keys,
 skipped/collection/non-updatable properties, and incomplete identity before JDBC.
 All generated write paths honor `@Write`; no-eligible-column operations fail.
-No read-before-write or automatic refresh occurs. Independent narrow entities can
-map fixed table slices; subclasses still inherit all mapped properties.
+No read-before-write or automatic refresh occurs. Independent narrow entities can map fixed table
+slices; subclasses still inherit all mapped properties.
 Consumers own authorization, tenancy, concurrency and transactions.
 See [partial writes](docs/partial-writes.md) for semantics and verification.
 
@@ -414,7 +477,8 @@ See [partial writes](docs/partial-writes.md) for semantics and verification.
 try {
     repository.save(entity);
 } catch (DataAccessException e) {
-    // Spring's exception taxonomy is preserved for database failures.
+    // Spring's exception taxonomy is preserved for database failures,
+    // including UncategorizedSQLException from PersistableRowMapper.mapRowUnchecked.
 }
 ```
 
@@ -431,7 +495,7 @@ Optional<String> scalar = repository.queryRow(query, rowMapper);
 @BeforeEach
 void setUp() {
     db = new EmbeddedDatabaseBuilder()
-        .addDefaultScripts()  // loads schema.sql, data.sql from classpath
+        .addDefaultScripts() // loads schema.sql, data.sql from classpath
         .setName("TestDB")
         .build();
     repository = new MyRepository(new JdbcTemplate(db));
@@ -440,11 +504,3 @@ void setUp() {
 @AfterEach
 void tearDown() { db.shutdown(); }
 ```
-
-## Agent Guidance
-
-- Prefer `queryEntity(...)` for entity reads, `queryProjection(...)` for DTO/record reads, and `queryRow(...)` for scalar/custom row mapping.
-- Keep placeholder values explicit; build `IN` placeholder lists when a batch is variable-sized.
-- Alias projection columns to the DTO/record field names.
-- Do not assume collections are persisted or loaded automatically.
-- When generating startup checks or integration tests, add `SchemaValidator.assertMappings(...)`.

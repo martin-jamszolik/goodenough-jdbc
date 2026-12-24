@@ -94,7 +94,7 @@ class BaseRepositoryAdvancedTest {
   @Test
   void handlesCustomQueryWithException() {
     SqlQuery query = SqlQuery.raw("SELECT * FROM test_entity");
-    PersistableMapper<TestEntity> mapper = PersistableRowMapper.of(TestEntity.class);
+    RowMapper<TestEntity> mapper = PersistableRowMapper.of(TestEntity.class);
 
     when(mockJdbc.query(anyString(), any(RowMapper.class), any(Object[].class)))
         .thenThrow(new DataAccessException("Query failed") {});
@@ -189,7 +189,7 @@ class BaseRepositoryAdvancedTest {
   @Test
   void logsDebugMessageOnCustomQuery() {
     SqlQuery query = SqlQuery.raw("SELECT * FROM test_entity");
-    PersistableMapper<TestEntity> mapper = PersistableRowMapper.of(TestEntity.class);
+    RowMapper<TestEntity> mapper = PersistableRowMapper.of(TestEntity.class);
 
     when(mockJdbc.query(anyString(), any(RowMapper.class), any(Object[].class)))
         .thenReturn(List.of());
